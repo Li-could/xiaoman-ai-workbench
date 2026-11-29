@@ -8,12 +8,13 @@
  *  3) 逐表把 SQLite 数据写入 xiaoman（按列名交集插入，标识符加反引号，跳过不存在的列）
  */
 const { DatabaseSync } = require('node:sqlite');
+require('../lib/env').loadEnv();
 const mysql = require('mysql2/promise');
 const path = require('path');
 
 const SQLITE_FILE = path.join(__dirname, '..', 'data', 'xiaoman.db');
 const MYCFG = {
-  host: '127.0.0.1', port: 3306, user: 'root', password: '********',
+  host: '127.0.0.1', port: 3306, user: 'root', password: process.env.DB_PASSWORD || '',
   database: 'xiaoman', multipleStatements: true,
 };
 

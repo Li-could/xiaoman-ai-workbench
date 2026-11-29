@@ -1,6 +1,7 @@
 const mysql = require('mysql2/promise');
+require('../lib/env').loadEnv();
 (async () => {
-  const con = await mysql.createConnection({ host:'127.0.0.1',port:3306,user:'root',password:'********',database:'xiaoman' });
+  const con = await mysql.createConnection({ host:'127.0.0.1',port:3306,user:'root',password:process.env.DB_PASSWORD || '',database:'xiaoman' });
   const show = async (t) => { const [r] = await con.query(`SHOW COLUMNS FROM ${t}`); return r.map(c=>c.Field).join(', '); };
   console.log('stores cols   :', await show('stores'));
   console.log('conversations :', await show('conversations'));

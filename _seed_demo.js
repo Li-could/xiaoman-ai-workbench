@@ -2,6 +2,7 @@
  * 目标租户：admin 的 tn_your_tenant_id，挂在它已有的 5 个店铺下。
  * 与服务器无关，只写本地 MySQL。 */
 const mysql = require('mysql2/promise');
+require('./lib/env').loadEnv();
 
 const TENANT = 'tn_your_tenant_id';
 const GOODS = 'https://mobile.yangkeduo.com/goods.html?goods_id=963609656019';
@@ -9,7 +10,7 @@ const IMG = (s) => `https://picsum.photos/seed/${s}/300/300`;
 
 (async () => {
   const con = await mysql.createConnection({
-    host: '127.0.0.1', port: 3306, user: 'root', password: '********', database: 'xiaoman',
+    host: '127.0.0.1', port: 3306, user: 'root', password: process.env.DB_PASSWORD || '', database: 'xiaoman',
   });
 
   // 先清掉旧的演示数据（可重复跑）

@@ -4,6 +4,7 @@
  * 与服务器无关，只写本地 MySQL(xiaoman)。可重复运行：先清 cv_all_%/cv_demo_% 再重建。 */
 'use strict';
 const mysql = require('mysql2/promise');
+require('./lib/env').loadEnv();
 const crypto = require('crypto');
 
 const TENANT = 'tn_your_tenant_id';
@@ -205,7 +206,7 @@ const PLATFORMS = [
 ];
 
 (async () => {
-  const con = await mysql.createConnection({ host: '127.0.0.1', port: 3306, user: 'root', password: '********', database: 'xiaoman' });
+  const con = await mysql.createConnection({ host: '127.0.0.1', port: 3306, user: 'root', password: process.env.DB_PASSWORD || '', database: 'xiaoman' });
 
   // 清掉该租户全部会话（纯净虚拟测试集：只保留本脚本写入的 10 平台数据），可重复跑
   const [old] = await con.query('SELECT id FROM conversations WHERE tenant_id=?', [TENANT]);
