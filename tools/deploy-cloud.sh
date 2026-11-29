@@ -23,4 +23,4 @@ tar czf - --exclude=node_modules --exclude=.git --exclude=data --exclude='*.log'
      && curl -s -o /dev/null -w '服务状态: %{http_code}\n' http://127.0.0.1:8787/login \
      && systemctl is-active $SERVICE"
 
-echo "==> 完成：https://kefu.zhimengxuan.com"
+echo "==> 完成：https://your-domain.example.com"

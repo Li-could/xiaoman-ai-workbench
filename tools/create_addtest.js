@@ -1,11 +1,12 @@
 'use strict';
 /** 重建演示子账号 addtest@xiaoman.ai（ops=true, platforms=[taobao,jd]），写入 MySQL 与 SQLite 保持一致 */
 const crypto = require('crypto');
+require('../lib/env').loadEnv();
 const { DatabaseSync } = require('node:sqlite');
 const mysql = require('mysql2/promise');
 
 const SQLITE_FILE = require('path').join(__dirname, '..', 'data', 'xiaoman.db');
-const TENANT = 'tn_f012019cb6da04f960'; // 与 admin/agent 同租户
+const TENANT = 'tn_your_tenant_id'; // 与 admin/agent 同租户
 const EMAIL = 'addtest@xiaoman.ai';
 const PW = 'xiaoman123';
 
@@ -28,7 +29,7 @@ function hashPassword(pw) {
   const vals = [id, TENANT, '演示子账号', EMAIL, password, 'agent', 'active', '子账号 · 淘宝/京东', 1000, '', now, null, permissions];
 
   // MySQL
-  const c = await mysql.createConnection({ host:'127.0.0.1', port:3306, user:'root', password:'lizhanyu18', database:'xiaoman' });
+  const c = await mysql.createConnection({ host:'127.0.0.1', port:3306, user:'root', password:process.env.DB_PASSWORD || '', database:'xiaoman' });
   const [ex] = await c.query('SELECT id FROM users WHERE email = ?', [EMAIL]);
   if (ex.length) {
     console.log('MySQL: addtest already exists, skip insert (id=' + ex[0].id + ')');

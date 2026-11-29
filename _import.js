@@ -1,5 +1,5 @@
-const TOKEN='ik_24fbd34f003454b62cdb10a15b6593fc';
-const BASE=process.argv[2]||'https://kefu.zhimengxuan.com';
+const TOKEN='ik_your_webhook_token';
+const BASE=process.argv[2]||'https://your-domain.example.com';
 const GOODS='https://mobile.yangkeduo.com/goods.html?goods_id=963609656019';
 const threads=[
  { buyer:'福***哥',

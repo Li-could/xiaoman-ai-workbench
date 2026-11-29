@@ -13,11 +13,11 @@ const BEAT_MIN = 0.5;
 /* 绑定店铺（农得利植保店）的收单令牌。同一个令牌在本机与线上服务都有效，
  * 因此扩展会自动在下面几个地址里挑一个「活着的」用：
  *   1. 本机工作台 127.0.0.1:8787（本地启动 server.js 时首选）
- *   2. 线上工作台 kefu.zhimengxuan.com（本机没开时自动兜底）
+ *   2. 线上工作台 your-domain.example.com（本机没开时自动兜底）
  * 用户不需要再手动填任何地址。 */
-const STORE_TOKEN = 'ik_24fbd34f003454b62cdb10a15b6593fc';
+const STORE_TOKEN = 'ik_your_webhook_token';
 const ENDPOINTS = [
-  'https://kefu.zhimengxuan.com',
+  'https://your-domain.example.com',
   'http://127.0.0.1:8787',
 ];
 const DEFAULT_HOOK_URL = ENDPOINTS[0] + '/api/hooks/inbox/' + STORE_TOKEN;

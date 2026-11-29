@@ -11,7 +11,7 @@ const { all, get, run, uid, nowISO } = require('../lib/db');
 const { PRODUCTS, ensureDemoTenant } = require('../lib/seed');
 const { learnItemKnowledge } = require('../lib/item-knowledge');
 
-const ADMIN_TENANT = 'tn_f012019cb6da04f960';
+const ADMIN_TENANT = 'tn_your_tenant_id';
 const PLAT = { '淘宝': 'tb', '京东': 'jd', '拼多多': 'pdd', '抖音': 'dy' };
 
 function main() {

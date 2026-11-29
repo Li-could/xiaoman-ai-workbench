@@ -199,7 +199,7 @@
     <main class="main">
       <div class="hero reveal" style="--i:0">
         <div>
-          <h1 id="greet">下午好，李展宇</h1>
+          <h1 id="greet">下午好，朋友</h1>
           <p id="dateLine">系统运行概览、会话脉搏与今日接待轨迹。</p>
           <span class="fx-badge">✨ 视觉演示 · 卡片弹射归位 + 图表绘制动效</span>
         </div>
@@ -525,7 +525,7 @@ function toggleTheme(){document.body.classList.toggle('dark');}
 (function(){
   const d=new Date(); const wk=['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
   const h=d.getHours(); const g=h<11?'早上好':h<14?'中午好':h<18?'下午好':'晚上好';
-  $('#greet').textContent=`${g}，李展宇`;
+  $('#greet').textContent=`${g}，朋友`;
   $('#dateLine').textContent=`${d.getFullYear()} 年 ${d.getMonth()+1} 月 ${d.getDate()} 日 · ${wk} · 系统运行概览、会话脉搏与今日接待轨迹。`;
 })();
 

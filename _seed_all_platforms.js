@@ -1,12 +1,13 @@
 /* 全平台虚拟数据注入（仅用于本地验证数据管道，不接任何真实账号）
  * 覆盖图1列出的全部 10 个平台：抖音飞鸽/拼多多/快手/京东/视频号/小红书/小时达/淘宝/淘工厂/天猫
- * 目标租户：tn_f012019cb6da04f960
+ * 目标租户：tn_your_tenant_id
  * 与服务器无关，只写本地 MySQL(xiaoman)。可重复运行：先清 cv_all_%/cv_demo_% 再重建。 */
 'use strict';
 const mysql = require('mysql2/promise');
+require('./lib/env').loadEnv();
 const crypto = require('crypto');
 
-const TENANT = 'tn_f012019cb6da04f960';
+const TENANT = 'tn_your_tenant_id';
 const IMG = (s) => `https://picsum.photos/seed/${s}/300/300`;
 const GOODS = 'https://mobile.yangkeduo.com/goods.html?goods_id=963609656019';
 
@@ -205,7 +206,7 @@ const PLATFORMS = [
 ];
 
 (async () => {
-  const con = await mysql.createConnection({ host: '127.0.0.1', port: 3306, user: 'root', password: 'lizhanyu18', database: 'xiaoman' });
+  const con = await mysql.createConnection({ host: '127.0.0.1', port: 3306, user: 'root', password: process.env.DB_PASSWORD || '', database: 'xiaoman' });
 
   // 清掉该租户全部会话（纯净虚拟测试集：只保留本脚本写入的 10 平台数据），可重复跑
   const [old] = await con.query('SELECT id FROM conversations WHERE tenant_id=?', [TENANT]);
