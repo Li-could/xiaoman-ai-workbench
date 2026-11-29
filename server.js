@@ -32,6 +32,9 @@ const poller = require('./lib/poller');
 const autoReply = require('./lib/auto-reply');
 const flowEngine = require('./lib/flow-engine');
 const { productImage } = require('./lib/product-images');
+const rag = require('./lib/rag');
+const tools = require('./lib/tools');
+const platformsLib = require('./lib/platforms');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -2302,6 +2305,227 @@ route('POST', '/api/ai/adopt', async (c) => {
   }
   return sendJSON(c.res, 200, { ok: true });
 });
+
+/* ==================================================================
+   AI 能力补齐：RAG 知识库 / SSE 对话（六层上下文 + Function Calling）/ 会话 / 审计
+   ================================================================== */
+
+/** 当前用户可访问的平台 key 列表；管理员=[] 表示不限制 */
+function aiAllowedPlatforms(c) {
+  if (c.user.role === 'admin') return [];
+  return tools.allowedPlatformKeys(c.user);
+}
+
+/* ---------- 知识库：文档入库 / 检索 / 列表 / 删除 ---------- */
+route('POST', '/api/knowledge/upload', async (c) => {
+  const title = String(c.body.title || '').trim();
+  const content = String(c.body.content || '');
+  if (!title) return sendJSON(c.res, 400, { error: '请填写文档标题' });
+  if (!content.trim()) return sendJSON(c.res, 400, { error: '文档内容不能为空' });
+  const platform = String(c.body.platform || '');
+  // 子账号只能给被授权的平台入库
+  const allowed = aiAllowedPlatforms(c);
+  if (platform && allowed.length && !allowed.includes(platformsLib.normalize(platform) || platform)) {
+    return sendJSON(c.res, 403, { error: '该平台未授权，无法入库知识' });
+  }
+  const r = await rag.ingest(c.tenant.id, { title, content, platform, sourceType: c.body.sourceType || 'text' });
+  audit(c.tenant.id, c.user, '知识库入库', `${title}（${r.chunkCount} 片段）`, c.ip);
+  return sendJSON(c.res, 200, { ok: true, doc: r });
+});
+
+route('POST', '/api/knowledge/query', async (c) => {
+  const q = String(c.body.q || '').trim();
+  if (!q) return sendJSON(c.res, 400, { error: '请输入检索问题' });
+  const allowed = aiAllowedPlatforms(c);
+  const r = await rag.search(c.tenant.id, q, allowed, Number(c.body.topK) || 4);
+  return sendJSON(c.res, 200, { ok: true, hits: r.chunks, provider: r.provider, context: rag.buildContext(r.chunks) });
+});
+
+route('GET', '/api/knowledge/docs', async (c) => {
+  const rows = all('SELECT id,title,platform,source_type,chunk_count,created_at FROM knowledge_doc WHERE tenant_id = ? ORDER BY created_at DESC', c.tenant.id);
+  return sendJSON(c.res, 200, {
+    docs: rows,
+    stats: rag.stats(c.tenant.id),
+  });
+});
+
+route('DELETE', '/api/knowledge/doc/:id', async (c) => {
+  const doc = get('SELECT id FROM knowledge_doc WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  if (!doc) return sendJSON(c.res, 404, { error: '文档不存在' });
+  run('DELETE FROM knowledge_chunk WHERE doc_id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  run('DELETE FROM knowledge_doc WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  audit(c.tenant.id, c.user, '删除知识文档', c.params.id, c.ip);
+  return sendJSON(c.res, 200, { ok: true });
+});
+
+/* ---------- 会话：列表 / 详情 / 删除 ---------- */
+route('GET', '/api/sessions', async (c) => {
+  const rows = all('SELECT id,title,platform,created_at,updated_at FROM chat_session WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT 100', c.tenant.id);
+  return sendJSON(c.res, 200, { sessions: rows });
+});
+
+route('GET', '/api/sessions/:id', async (c) => {
+  const s = get('SELECT * FROM chat_session WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  if (!s) return sendJSON(c.res, 404, { error: '会话不存在' });
+  const msgs = all('SELECT id,role,content,tool_calls,token_count,created_at FROM chat_message WHERE session_id = ? AND tenant_id = ? ORDER BY created_at ASC', c.params.id, c.tenant.id);
+  return sendJSON(c.res, 200, { session: s, messages: msgs.map((m) => ({ ...m, toolCalls: m.tool_calls ? (() => { try { return JSON.parse(m.tool_calls); } catch (e) { return null; } })() : null })) });
+});
+
+route('DELETE', '/api/sessions/:id', async (c) => {
+  run('DELETE FROM chat_message WHERE session_id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  run('DELETE FROM chat_session WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  return sendJSON(c.res, 200, { ok: true });
+});
+
+/* ---------- 工具审计 ---------- */
+route('GET', '/api/tools/audit', async (c) => {
+  return sendJSON(c.res, 200, { list: tools.auditList(c.tenant.id, c.body.limit || 100) });
+});
+
+/* ---------- 工具定义（供前端展示能力清单） ---------- */
+route('GET', '/api/tools/list', async (c) => {
+  return sendJSON(c.res, 200, { tools: tools.toolDescriptions().map((t) => ({ name: t.function.name, description: t.function.description })) });
+});
+
+/* ==================================================================
+   SSE 流式对话：POST /api/chat/completions
+   六层上下文：系统规则 → 工具说明 → 检索知识 → 历史对话 → 当前输入 → 输出格式
+   权限落点：检索按 tenant/platform 过滤；工具调用走 ops 校验 + 敏感操作人工确认
+   ================================================================== */
+async function chatCompletions(c) {
+  if (rateLimited('aichat:' + c.tenant.id, 60)) return sendJSON(c.res, 429, { error: '请求过于频繁，请稍后再试' });
+  const message = String(c.body.message || '').trim();
+  if (!message) return sendJSON(c.res, 400, { error: '消息不能为空' });
+
+  const tenantId = c.tenant.id;
+  let sessionId = String(c.body.sessionId || '');
+  const platform = String(c.body.platform || '');
+  const allowed = aiAllowedPlatforms(c);
+
+  // 会话：复用或新建
+  let session = sessionId ? get('SELECT * FROM chat_session WHERE id = ? AND tenant_id = ?', sessionId, tenantId) : null;
+  if (!session) {
+    sessionId = uid('cs');
+    const ttl = Date.now() + 30 * 86400 * 1000;
+    run('INSERT INTO chat_session (id,tenant_id,user_id,title,platform,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
+      sessionId, tenantId, c.user.id, message.slice(0, 60), platform, ttl, nowISO(), nowISO());
+  }
+
+  // 历史对话（最近 10 轮）
+  const history = all('SELECT role,content FROM chat_message WHERE session_id = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT 20', sessionId, tenantId).reverse();
+
+  // 记录用户消息
+  run('INSERT INTO chat_message (id,session_id,tenant_id,role,content,created_at) VALUES (?,?,?,?,?,?)',
+    uid('cm'), sessionId, tenantId, 'user', message, nowISO());
+
+  // ① 系统规则 + ② 工具说明 + ③ 检索知识
+  const cfg = llm.getAiConfig(tenantId);
+  const searchPlatforms = platform ? [platformsLib.normalize(platform) || platform] : allowed;
+  let hits = { chunks: [], provider: 'none' };
+  try { hits = await rag.search(tenantId, message, searchPlatforms, 4); } catch (e) { /* 降级：无知识继续 */ }
+  const knowledgeText = rag.buildContext(hits.chunks);
+
+  const systemPrompt = [
+    '你是「小满AI」电商客服助手，回答专业、亲切、简洁。',
+    '严格依据提供的知识资料回答；资料中没有的内容不要编造，明确说明并建议转人工。',
+    knowledgeText ? '\n【知识资料】\n' + knowledgeText : '\n【知识资料】暂无相关资料。',
+  ].join('\n');
+
+  const messages = [{ role: 'system', content: systemPrompt.slice(0, 12000) }];
+  for (const h of history) messages.push({ role: h.role === 'user' ? 'user' : 'assistant', content: String(h.content).slice(0, 4000) });
+  messages.push({ role: 'user', content: message });
+
+  // ③④⑤⑥ 组装完成后调用模型（SSE 流式）
+  const SSE_HEADERS = {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  };
+  const send = (obj) => { try { c.res.write('data: ' + JSON.stringify(obj) + '\n\n'); } catch (e) {} };
+  c.res.writeHead(200, SSE_HEADERS);
+  send({ type: 'meta', sessionId, sources: hits.chunks.map((h) => ({ title: h.title, platform: h.platform, score: h.score })), embedding: hits.provider });
+
+  // Function Calling：若有真实 Key 且模型支持，先请求一次带 tools 的非流式调用
+  let assistantText = '';
+  const toolResults = [];
+  if (cfg.apiKey && c.body.useTools !== false) {
+    try {
+      const fc = await llm.completeChatWithTools(cfg, messages, tools.toolDescriptions());
+      if (fc && fc.toolCalls && fc.toolCalls.length) {
+        for (const call of fc.toolCalls) {
+          send({ type: 'tool', name: call.name, status: 'calling', arguments: call.arguments });
+          const r = await tools.execute(c, call, !!c.body.confirmed);
+          toolResults.push({ name: call.name, ...r });
+          send({ type: 'tool', name: call.name, status: r.ok ? 'done' : 'denied', result: r.result || r.error, needConfirm: !!r.needConfirm });
+          // 工具结果回填对话
+          messages.push({ role: 'assistant', content: '', tool_calls: [{ id: call.id || 'call_' + Date.now(), type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] });
+          messages.push({ role: 'tool', content: JSON.stringify(r.result || r.error), name: call.name });
+        }
+        // 让模型基于工具结果生成最终回答
+        const finalText = await llm.completeChat(cfg, messages, { max_tokens: 800 });
+        if (finalText) {
+          assistantText = finalText;
+          // 以打字机方式推送，保持前端体验一致
+          for (let i = 0; i < finalText.length; i += 3) { send({ type: 'delta', t: finalText.slice(i, i + 3) }); }
+        }
+      }
+    } catch (e) { /* Function Calling 失败则退回普通流式 */ }
+  }
+
+  if (!assistantText) {
+    // 普通流式：复用 llm.streamChat 的 SSE 输出，但需桥接到本响应
+    assistantText = await streamToCapture(c, cfg, messages, send);
+  }
+
+  // 兜底：上游无响应/未配置 Key 时用本地演示引擎，保证对话始终有内容（结合知识资料）
+  if (!assistantText) {
+    const fb = (hits.chunks.length ? '根据知识资料：\n' + rag.buildContext(hits.chunks).slice(0, 600) + '\n\n' : '') +
+      llm.demoGenerate(messages, 'rag', {});
+    assistantText = fb;
+    for (let i = 0; i < fb.length; i += 3) { send({ type: 'delta', t: fb.slice(i, i + 3) }); }
+  }
+
+  // 持久化助手消息
+  run('INSERT INTO chat_message (id,session_id,tenant_id,role,content,tool_calls,token_count,created_at) VALUES (?,?,?,?,?,?,?,?)',
+    uid('cm'), sessionId, tenantId, 'assistant', assistantText,
+    toolResults.length ? JSON.stringify(toolResults) : null, Math.ceil(assistantText.length / 2), nowISO());
+  run('UPDATE chat_session SET updated_at = ?, title = ? WHERE id = ? AND tenant_id = ?', nowISO(), (history.length ? session.title : message.slice(0, 60)), sessionId, tenantId);
+  send({ type: 'done', sessionId, tokenCount: Math.ceil(assistantText.length / 2) });
+  try { c.res.end(); } catch (e) {}
+}
+route('POST', '/api/chat/completions', chatCompletions);
+
+/** 桥接 llm.streamChat 的 SSE 到当前响应，同时捕获完整文本用于持久化 */
+function streamToCapture(c, cfg, messages, send) {
+  return new Promise((resolve) => {
+    // 用一个伪造 res 拦截 llm.streamChat 的输出
+    let full = '';
+    const fakeRes = {
+      writeHead() {},
+      write(chunk) {
+        const s = String(chunk);
+        s.split('\n').forEach((line) => {
+          if (!line.startsWith('data: ')) return;
+          const data = line.slice(6).trim();
+          if (data === '[DONE]') return;
+          try {
+            const o = JSON.parse(data);
+            if (o.t) { full += o.t; send({ type: 'delta', t: o.t }); }
+            else if (o.error) send({ type: 'error', message: o.error });
+          } catch (e) {}
+        });
+        return true;
+      },
+      end() { resolve(full); },
+      setHeader() {},
+    };
+    try { llm.streamChat(fakeRes, cfg, messages, { mode: 'rag', max_tokens: 900 }); }
+    catch (e) { resolve(full); }
+    // 兜底超时
+    setTimeout(() => resolve(full), 90000);
+  });
+}
 
 /* ---------------- 后台管理 ---------------- */
 route('GET', '/api/admin/users', async (c) => {
