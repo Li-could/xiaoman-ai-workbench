@@ -271,6 +271,18 @@ const APP = {
       kbOpen: false,
       kbForm: { q: '', a: '', materialId: '' },
 
+      /* ---------- AI 知识问答（RAG） ---------- */
+      aiSessions: [],
+      aiSessionId: '',
+      aiMessages: [],
+      aiInput: '',
+      aiPlatform: '',
+      aiStreaming: false,
+      aiDocOpen: false,
+      aiDocUploading: false,
+      aiDocForm: { title: '', platform: '', sourceType: 'text', content: '' },
+      aiDocStats: null,
+
       /* ---------- 系统设置（System Preferences） ---------- */
       sysOpen: false,
       sysRuntime: null,
@@ -533,6 +545,7 @@ const APP = {
         workspace: { title: '店铺工作区', sub: '内置浏览器 · 多账号登录态 · 官方后台' },
         qc: { title: '对话质检', sub: '自动打分 · 违规识别 · 人工复核' },
         knowledge: { title: '知识管理', sub: '店铺知识库 · AI 回复依据' },
+        aichat: { title: 'AI 知识问答', sub: 'RAG 检索 · 流式回答 · 引用溯源 · 权限过滤' },
         flows: { title: 'AI Agent 工作流', sub: '触发器 · 智能决策 · 自动执行' },
         notify: { title: '信息通知', sub: '系统消息 · 风险提醒 · 套餐与版本' },
         materials: { title: '素材中心', sub: '商品图 / 视频 / 文档 / 话术统一管理' },
@@ -942,6 +955,7 @@ const APP = {
         notify: 'loadNotices',
         materials: 'loadMaterials',
         knowledge: 'loadMaterials',
+        aichat: 'loadAiBootstrap',
         alerts: 'loadAlerts',
         flows: 'loadFlows',
         subaccounts: 'loadMembers',
@@ -3564,6 +3578,135 @@ const APP = {
         this.knowledge = this.knowledge.filter((x) => x.id !== k.id);
         this.toast('已删除', 'ok');
       } catch (e) { this.toast(e.message, 'err'); }
+    },
+
+    /* ================= AI 知识问答（RAG） ================= */
+    async loadAiBootstrap() {
+      await Promise.all([this.loadAiSessions(), this.loadAiDocs()]);
+    },
+    async loadAiSessions() {
+      try { const j = await this.req('/api/sessions'); this.aiSessions = j.sessions || []; }
+      catch (e) { this.toast('会话加载失败：' + e.message, 'err'); }
+    },
+    async loadAiDocs() {
+      try { const j = await this.req('/api/knowledge/docs'); this.aiDocStats = j.stats || null; }
+      catch (e) { /* 静默 */ }
+    },
+    newAiSession() {
+      this.aiSessionId = '';
+      this.aiMessages = [];
+      this.aiInput = '';
+      this.$nextTick(() => { const el = this.$refs.aiChatMsgs; if (el) el.scrollTop = 0; });
+    },
+    async openAiSession(id) {
+      this.aiSessionId = id;
+      try {
+        const j = await this.req('/api/sessions/' + encodeURIComponent(id));
+        this.aiMessages = (j.messages || []).map((m) => ({
+          role: m.role,
+          content: m.content,
+          html: this.mdToHtml(m.content),
+          sources: m.toolCalls && m.toolCalls[0] && m.toolCalls[0].result ? null : null,
+          toolCalls: null,
+        }));
+        this.$nextTick(() => this.scrollAiBottom());
+      } catch (e) { this.toast(e.message, 'err'); }
+    },
+    async delAiSession(id) {
+      if (!confirm('删除这个会话？')) return;
+      try {
+        await this.req('/api/sessions/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (this.aiSessionId === id) this.newAiSession();
+        await this.loadAiSessions();
+        this.toast('已删除', 'ok');
+      } catch (e) { this.toast(e.message, 'err'); }
+    },
+    async uploadAiDoc() {
+      if (!this.aiDocForm.title.trim() || !this.aiDocForm.content.trim()) {
+        return this.toast('请填写标题和内容', 'warn');
+      }
+      this.aiDocUploading = true;
+      try {
+        const j = await this.req('/api/knowledge/upload', { method: 'POST', body: JSON.stringify(this.aiDocForm) });
+        this.toast('入库成功：' + j.doc.chunkCount + ' 个片段（' + j.doc.embeddingProvider + '）', 'ok');
+        this.aiDocOpen = false;
+        this.aiDocForm = { title: '', platform: '', sourceType: 'text', content: '' };
+        await this.loadAiDocs();
+      } catch (e) { this.toast(e.message, 'err'); }
+      finally { this.aiDocUploading = false; }
+    },
+    async sendAiChat() {
+      const q = this.aiInput.trim();
+      if (!q || this.aiStreaming) return;
+      this.aiMessages.push({ role: 'user', content: q, html: this.escapeHtml(q) });
+      const aiMsg = { role: 'assistant', content: '', html: '', sources: [], toolCalls: [] };
+      this.aiMessages.push(aiMsg);
+      this.aiInput = '';
+      this.aiStreaming = true;
+      this.$nextTick(() => this.scrollAiBottom());
+      try {
+        const res = await fetch('/api/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: q, sessionId: this.aiSessionId, platform: this.aiPlatform }),
+        });
+        if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error('服务返回 ' + res.status + (t ? '：' + t.slice(0, 100) : '')); }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n\n')) >= 0) {
+            const frame = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            for (const line of frame.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              let o; try { o = JSON.parse(line.slice(6).trim()); } catch (e) { continue; }
+              if (o.type === 'meta') {
+                this.aiSessionId = o.sessionId;
+                aiMsg.sources = o.sources || [];
+                if (!this.aiSessions.find((s) => s.id === o.sessionId)) await this.loadAiSessions();
+              } else if (o.type === 'delta') {
+                aiMsg.content += (o.t || '');
+                aiMsg.html = this.mdToHtml(aiMsg.content);
+                this.$nextTick(() => this.scrollAiBottom());
+              } else if (o.type === 'tool') {
+                const existing = aiMsg.toolCalls.find((t) => t.name === o.name && t.status === 'calling');
+                if (existing) { existing.status = o.status; existing.result = o.result; existing.needConfirm = o.needConfirm; }
+                else aiMsg.toolCalls.push({ name: o.name, status: o.status, result: o.result, needConfirm: o.needConfirm });
+              } else if (o.type === 'error') {
+                this.toast(o.message || '生成失败', 'err');
+              }
+            }
+          }
+        }
+      } catch (e) {
+        aiMsg.content = aiMsg.content || ('生成失败：' + e.message);
+        aiMsg.html = this.escapeHtml(aiMsg.content);
+        this.toast(e.message, 'err');
+      } finally {
+        this.aiStreaming = false;
+        this.$nextTick(() => this.scrollAiBottom());
+      }
+    },
+    scrollAiBottom() {
+      const el = this.$refs.aiChatMsgs;
+      if (el) el.scrollTop = el.scrollHeight;
+    },
+    escapeHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    },
+    mdToHtml(s) {
+      // 轻量 Markdown：段落换行 + 加粗 + 代码块，输出前先转义防注入
+      let h = this.escapeHtml(s);
+      h = h.replace(/```([\s\S]*?)```/g, (m, c) => '<pre class="ai-code">' + c + '</pre>');
+      h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      h = h.replace(/^【(.+?)】/gm, '<b class="ai-h">【$1】</b>');
+      h = h.replace(/\n/g, '<br>');
+      return h;
     },
 
     /* ================= 子账号管理 ================= */
