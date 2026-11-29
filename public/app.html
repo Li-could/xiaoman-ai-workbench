@@ -64,6 +64,11 @@
           <span class="nav-icon"><i class="fa fa-book"></i></span>
           <span class="nav-label">知识管理</span>
         </div>
+        <div class="nav-item" v-if="canSee('knowledge')" :class="{active: route==='aichat'}" @click="go('aichat')">
+          <span class="nav-icon"><i class="fa fa-comments"></i></span>
+          <span class="nav-label">AI 知识问答</span>
+          <span class="nav-badge soft">NEW</span>
+        </div>
 
         <div class="nav-group-title" v-if="canSee('flows') || canSee('notify')">AI 自动化</div>
         <div class="nav-item" v-if="canSee('flows')" :class="{active: route==='flows'}" @click="go('flows')">
@@ -1401,6 +1406,86 @@
                 <span style="line-height:1.6">{{ t }}</span>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- ========== AI 知识问答（RAG） ========== -->
+        <div v-show="route==='aichat'" class="mod">
+          <div class="mod-head">
+            <div>
+              <h2>AI 知识问答</h2>
+              <p>基于知识库的 RAG 问答 · 流式回答 · 引用溯源 · 权限过滤</p>
+            </div>
+            <div class="mod-head-actions">
+              <button class="btn btn-ghost btn-sm" @click="loadAiDocs(); loadAiSessions()"><i class="fa fa-refresh"></i> 刷新</button>
+              <button class="btn btn-primary btn-sm" @click="aiDocForm={title:'',platform:'',sourceType:'text',content:''}; aiDocOpen=true"><i class="fa fa-plus"></i> 上传文档</button>
+            </div>
+          </div>
+
+          <div class="ai-chat-layout">
+            <!-- 左侧：会话列表 + 知识库状态 -->
+            <aside class="ai-chat-side">
+              <button class="btn btn-primary btn-block btn-sm" @click="newAiSession"><i class="fa fa-plus"></i> 新建对话</button>
+              <div class="ai-side-title">历史会话</div>
+              <div class="ai-session-list">
+                <div v-for="s in aiSessions" :key="s.id" class="ai-session-item" :class="{active: aiSessionId===s.id}" @click="openAiSession(s.id)">
+                  <i class="fa fa-comment-o"></i>
+                  <span class="ai-session-title">{{ s.title || '未命名会话' }}</span>
+                  <i class="fa fa-trash-o ai-session-del" title="删除" @click.stop="delAiSession(s.id)"></i>
+                </div>
+                <div class="empty" v-if="!aiSessions.length" style="padding:16px"><i class="fa fa-comments"></i><p>暂无会话</p></div>
+              </div>
+              <div class="ai-kb-stat" v-if="aiDocStats">
+                <div class="ai-kb-stat-title">知识库状态</div>
+                <div>文档 <b>{{ aiDocStats.docs }}</b> · 片段 <b>{{ aiDocStats.chunks }}</b></div>
+                <div>Embedding：<span class="chip sm">{{ aiDocStats.embedding }}</span></div>
+                <div>检索：<span class="chip sm">{{ aiDocStats.vectorStore }}</span></div>
+              </div>
+            </aside>
+
+            <!-- 右侧：对话区 -->
+            <section class="ai-chat-main">
+              <div class="ai-chat-toolbar">
+                <select v-model="aiPlatform" class="ai-platform-select">
+                  <option value="">全部授权平台</option>
+                  <option v-for="p in addablePlatforms" :key="p.key" :value="p.key">{{ p.name }}</option>
+                </select>
+                <span class="sp"></span>
+                <span style="font-size:12px;color:#86909C">检索范围按你的平台权限自动过滤</span>
+              </div>
+
+              <div class="ai-chat-msgs" ref="aiChatMsgs">
+                <div class="ai-msg" v-for="(m,i) in aiMessages" :key="i" :class="m.role">
+                  <div class="ai-msg-avatar"><i class="fa" :class="m.role==='user'?'fa-user':'fa-robot'"></i></div>
+                  <div class="ai-msg-body">
+                    <div class="ai-msg-content" v-html="m.html || m.content"></div>
+                    <div class="ai-msg-sources" v-if="m.sources && m.sources.length">
+                      <span class="ai-src-label"><i class="fa fa-quote-left"></i> 引用资料</span>
+                      <span class="ai-src-chip" v-for="(s,si) in m.sources" :key="si">{{ s.title }}<em v-if="s.platform"> · {{ s.platform }}</em></span>
+                    </div>
+                    <div class="ai-msg-tools" v-if="m.toolCalls && m.toolCalls.length">
+                      <span class="ai-tool-chip" v-for="(t,ti) in m.toolCalls" :key="ti" :class="t.status">
+                        <i class="fa fa-cog"></i> {{ t.name }} · {{ t.status==='done'?'已执行':(t.needConfirm?'待确认':'已拒绝') }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div class="ai-empty-state" v-if="!aiMessages.length">
+                  <i class="fa fa-magic"></i>
+                  <h3>开始提问</h3>
+                  <p>我会先从知识库检索相关资料，再生成带引用的回答</p>
+                  <div class="ai-quick-q" v-for="q in ['退货后多久退款？','发货时效是多久？','商品价格能优惠吗？']" :key="q" @click="aiInput=q; sendAiChat()">{{ q }}</div>
+                </div>
+                <div class="ai-typing" v-if="aiStreaming"><span></span><span></span><span></span></div>
+              </div>
+
+              <div class="ai-chat-input">
+                <textarea v-model="aiInput" placeholder="输入你的问题，Enter 发送，Shift+Enter 换行" @keydown.enter.exact.prevent="sendAiChat" rows="2"></textarea>
+                <button class="btn btn-primary" :disabled="aiStreaming || !aiInput.trim()" @click="sendAiChat">
+                  <i class="fa fa-paper-plane"></i> {{ aiStreaming?'生成中…':'发送' }}
+                </button>
+              </div>
+            </section>
           </div>
         </div>
 
@@ -3307,6 +3392,48 @@
       <div class="modal-foot">
         <button class="btn btn-ghost" @click="kbOpen=false">取消</button>
         <button class="btn btn-primary" @click="addKb"><i class="fa fa-check"></i> 保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI 知识文档上传 -->
+  <div class="modal-mask" v-if="aiDocOpen" @click.self="aiDocOpen=false">
+    <div class="modal-card" style="max-width:600px">
+      <div class="modal-head">
+        <div class="modal-title"><i class="fa fa-file-upload" style="color:#165DFF"></i> 上传知识文档（用于 RAG 检索）</div>
+        <button class="icon-btn" @click="aiDocOpen=false"><i class="fa fa-times"></i></button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label class="field-label">文档标题</label>
+          <input class="input" v-model="aiDocForm.title" placeholder="如：售后服务政策 FAQ" />
+        </div>
+        <div class="field-row" style="display:flex;gap:12px">
+          <div class="field" style="flex:1">
+            <label class="field-label">所属平台</label>
+            <select class="select" v-model="aiDocForm.platform" style="width:100%">
+              <option value="">通用（所有平台可见）</option>
+              <option v-for="p in addablePlatforms" :key="p.key" :value="p.key">{{ p.name }}</option>
+            </select>
+          </div>
+          <div class="field" style="flex:1">
+            <label class="field-label">内容格式</label>
+            <select class="select" v-model="aiDocForm.sourceType" style="width:100%">
+              <option value="text">文本段落</option>
+              <option value="faq">FAQ 问答（每行「问：… 答：…」）</option>
+              <option value="json">JSON 数组（[{q,a}]）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label">文档内容</label>
+          <textarea class="textarea" v-model="aiDocForm.content" rows="9" placeholder="粘贴售后政策、商品说明、常见问题等内容，系统会自动切分并向量化入库"></textarea>
+          <div class="field-hint" style="margin-top:4px">入库后会自动切分成片段并生成向量，AI 回答时会检索引用。仅你有权访问的平台可被检索到。</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" @click="aiDocOpen=false">取消</button>
+        <button class="btn btn-primary" :disabled="aiDocUploading" @click="uploadAiDoc"><i class="fa fa-upload"></i> {{ aiDocUploading?'入库中…':'上传并入库' }}</button>
       </div>
     </div>
   </div>
