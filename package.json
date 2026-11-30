@@ -1,8 +1,8 @@
 {
   "name": "xiaoman-ai-workbench",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
-  "description": "小满AI · 电商客服工作台（全栈）：MySQL 持久化、注册登录、多店铺会话聚合、AI 自动回复、售后工单、数据看板、后台管理",
+  "description": "小满AI · 电商客服工作台（全栈）：MySQL 持久化、注册登录、多店铺会话聚合、多租户权限、AI 知识问答(RAG)、SSE 流式对话、Function Calling、售后工单、数据看板、后台管理",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
