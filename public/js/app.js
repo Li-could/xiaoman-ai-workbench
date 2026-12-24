@@ -3949,10 +3949,17 @@ const PERM_PLATFORM_META = [
     window.__BOOT__ = await r.json();
   } catch (e) {
     if (bootEl) {
-      bootEl.innerHTML =
-        '<div style="color:#F53F3F;font-size:14px;text-align:center;line-height:1.9">' +
-        '加载失败：' + e.message +
-        '<br><span style="color:#86909C;font-size:12px">请确认 server.js 已启动，然后刷新页面</span></div>';
+      /* 用 textContent 渲染错误信息，避免把异常文本当 HTML 解析 */
+      const div = document.createElement('div');
+      div.style.cssText = 'color:#F53F3F;font-size:14px;text-align:center;line-height:1.9';
+      div.textContent = '加载失败：' + e.message;
+      const tip = document.createElement('span');
+      tip.style.cssText = 'color:#86909C;font-size:12px';
+      tip.textContent = '请确认 server.js 已启动，然后刷新页面';
+      div.appendChild(document.createElement('br'));
+      div.appendChild(tip);
+      bootEl.textContent = '';
+      bootEl.appendChild(div);
     }
     return;
   }
