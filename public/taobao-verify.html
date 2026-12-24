@@ -71,7 +71,7 @@ fetch('/api/stores', { credentials:'same-origin' })
   .then(r => {
     const el = $('loginStatus');
     if (r.ok) { el.className='status ok'; el.textContent='✓ 已登录工作台，可直接验证'; }
-    else { el.className='status out'; el.innerHTML='✗ 未登录：请先打开 <a href="/app" target="_blank">http://127.0.0.1:8787/app</a> 登录（admin / xiaoman123），再回来验证'; }
+    else { el.className='status out'; el.innerHTML='✗ 未登录：请先打开 <a href="/app" target="_blank">工作台 /app</a> 登录（使用你的工作台账号），再回来验证'; }
   })
   .catch(() => { const el=$('loginStatus'); el.className='status out'; el.textContent='无法连接本地服务，请确认工作台已启动（127.0.0.1:8787）'; });
 

@@ -248,19 +248,22 @@ async function req(j, method, path, body) {
     console.log('    回复片段：' + out.slice(0, 60) + (out.length > 60 ? '…' : ''));
   }
 
-  console.log('\n== 10. 注册与多租户隔离 ==');
+  console.log('\n== 10. 注册与多租户（注册即加入主工作空间，默认只读坐席） ==');
   const guest = jar();
   const email = 'smoke' + Date.now() + '@test.local';
   r = await req(guest, 'POST', '/api/auth/register', { name: '隔离测试', company: '隔离测试店', email, password: 'test123456' });
   ok('新用户注册成功', r.status === 200 && r.json && r.json.ok !== false, r.text.slice(0, 120));
+  const guestUserId = r.json && r.json.user && r.json.user.id;
   r = await req(guest, 'GET', '/api/bootstrap');
   const G = r.json || {};
   const guestTenantId = G.tenant && G.tenant.id;
-  ok('新租户有自己的数据', (G.conversations || []).length > 0, String((G.conversations || []).length));
-  ok('新租户看不到管理员店铺', !(G.stores || []).some((s) => (B.stores || []).some((x) => x.id === s.id)));
-  ok('新租户 ID 不同', G.tenant && B.tenant && G.tenant.id !== B.tenant.id);
+  ok('新成员归属主工作空间', !!(G.tenant && B.tenant && G.tenant.id === B.tenant.id), String(guestTenantId));
+  ok('新成员默认角色为坐席', !!(G.user && G.user.role === 'agent'), String(G.user && G.user.role));
+  ok('未授权坐席看不到店铺与会话', (G.stores || []).length === 0 && (G.conversations || []).length === 0, String((G.stores || []).length) + '/' + String((G.conversations || []).length));
   r = await req(guest, 'GET', '/api/admin/stats');
-  ok('普通租户管理员可访问自己的后台', r.status === 200, String(r.status));
+  ok('坐席访问后台接口被拒', r.status === 403, String(r.status));
+  r = await req(guest, 'POST', '/api/stores', { name: '越权测试店', platform: 'taobao' });
+  ok('只读坐席写操作被拒', r.status === 403, String(r.status));
 
   console.log('\n== 11. 权限边界 ==');
   const agent = jar();
@@ -277,32 +280,25 @@ async function req(j, method, path, body) {
   console.log(`通过 ${pass} 项，失败 ${fail} 项`);
   if (fail) { console.log('失败项：' + fails.join('、')); process.exitCode = 1; }
 
-  /* 清理测试过程中产生的数据，保持库干净 */
+  /* 清理测试过程中产生的数据，保持库干净。
+     安全原则：只删「本次测试自己创建的对象」（注册的用户及其会话/审计痕迹）。
+     绝不做整租户清理——注册会挂到既有工作空间（最早 admin 所在租户），
+     整租户清理会误删真实数据（教训：曾误删演示主租户 278 行、旧租户 131 行）。 */
   try {
     const dbm = require('../lib/db');
-    const cleaned = cleanTenant(dbm, guestTenantId);
+    let cleaned = 0;
+    if (guestUserId) {
+      dbm.run('DELETE FROM sessions WHERE user_id = ?', guestUserId);
+      cleaned = dbm.run('DELETE FROM users WHERE id = ?', guestUserId).changes || 0;
+      dbm.run("DELETE FROM audit_logs WHERE action IN ('注册账号','新成员注册') AND target LIKE ?", '%' + email + '%');
+      if (cleaned) console.log('已清理测试用户 ' + email);
+    }
     dbm.run("DELETE FROM messages WHERE text LIKE 'DB-VERIFY-%'");
     resyncConvSummary(dbm);
-    if (cleaned) console.log('已清理测试租户 ' + guestTenantId + '（' + cleaned + ' 行）');
   } catch (e) {
     console.log('测试数据清理跳过：' + String(e.message).slice(0, 80));
   }
 })();
-
-function cleanTenant(dbm, tenantId) {
-  if (!tenantId) return 0;
-  const tables = [
-    'messages', 'ticket_events', 'tickets', 'conversations', 'knowledge',
-    'quick_replies', 'conv_ai_logs', 'audit_logs', 'qc_reviews', 'notifications',
-    'materials', 'alerts', 'agent_flows', 'stores', 'settings',
-  ];
-  let n = 0;
-  for (const t of tables) n += dbm.run('DELETE FROM ' + t + ' WHERE tenant_id = ?', tenantId).changes;
-  dbm.run('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ?)', tenantId);
-  dbm.run('DELETE FROM users WHERE tenant_id = ?', tenantId);
-  dbm.run('DELETE FROM tenants WHERE id = ?', tenantId);
-  return n;
-}
 
 /** 让会话摘要与最后一条消息保持一致 */
 function resyncConvSummary(dbm) {
