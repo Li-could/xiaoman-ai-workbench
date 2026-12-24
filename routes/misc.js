@@ -3,12 +3,22 @@
  * 路由模块（P1-⑥ 按域拆分，自动生成）：misc
  * 依赖从 lib/route-context 注入，路由函数体与拆分前完全一致。
  */
-const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SYS_CFG, DEFAULT_TMC_TOPICS, IMG_HOSTS, KB_TYPE_LABEL, MIME, OPEN_WRITE_PATHS, PAGES, PORT, PUBLIC_DIR, RATE_TTL_MS, RATE_WINDOW_MS, ROOT, SNAP_DIR, aiAllowedPlatforms, aiChatHandler, all, allowedPlatforms, applyCORS, audit, auth, autoReply, baseUrl, bridgeOutbox, bridgeState, buckets, callbackUrl, canManageStorePlatform, canWrite, chatCompletions, connectors, convView, dbm, decodeTextFile, deriveShipping, feedConversations, flowEngine, fs, get, getSetting, http, inbox, inboxViewFor, lastSweep, learnItemKnowledge, llm, loadConversations, loadEnv, loadTickets, logFatal, msgView, notifyPush, nowHM, nowISO, orderTimeline, originAllowed, parseMultipart, parsePayload, path, permsFromBody, platformOf, platforms, platformsLib, poller, previewHtml, productImage, rag, rateLimited, readBody, readBuffer, relTime, route, routes, rtfToText, rulesOf, run, safeJSON, scopeWhere, scopedStoreIds, secret, seed, sendJSON, serveFile, server, setSetting, storeAuth, storeOf, storeStats, storeWithIntegration, streamToCapture, sync, tools, uid } = require('../lib/route-context');
+const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SYS_CFG, DEFAULT_TMC_TOPICS, IMG_HOSTS, KB_TYPE_LABEL, MIME, OPEN_WRITE_PATHS, PAGES, PORT, PUBLIC_DIR, RATE_TTL_MS, RATE_WINDOW_MS, ROOT, SNAP_DIR, aiAllowedPlatforms, aiChatHandler, all, allowedPlatforms, applyCORS, audit, auth, autoReply, baseUrl, bridgeOutbox, bridgeState, buckets, callbackUrl, canManageStorePlatform, canWrite, chatCompletions, connectors, convView, dbm, decodeTextFile, deriveShipping, feedConversations, allAsync, loadConversationsAsync, loadTicketsAsync, flowEngine, fs, get, getSetting, http, inbox, inboxViewFor, lastSweep, learnItemKnowledge, llm, loadConversations, loadEnv, loadTickets, logFatal, msgView, notifyPush, nowHM, nowISO, orderTimeline, originAllowed, parseMultipart, parsePayload, path, permsFromBody, platformOf, platforms, platformsLib, poller, previewHtml, productImage, rag, rateLimited, readBody, readBuffer, relTime, route, routes, rtfToText, rulesOf, run, safeJSON, scopeWhere, scopedStoreIds, secret, seed, sendJSON, serveFile, server, setSetting, storeAuth, storeOf, storeStats, storeWithIntegration, streamToCapture, sync, tools, uid } = require('../lib/route-context');
 
 route('GET', '/api/bootstrap', async (c) => {
   const t = c.tenant.id;
   const scope = scopedStoreIds(c.user); /* 子账号只能看到被勾选的「可接管店铺」 */
-  const stores = all('SELECT * FROM stores WHERE tenant_id = ? ORDER BY sort ASC, rowid ASC', t)
+  /* 生产高并发：六大读操作相互独立，全异步并行（P1-⑤ 方案 B 热路径）。
+     原来串行 6 段查询每段都阻塞事件循环，并行后总耗时≈最长一段。 */
+  const [storeRows, conversations, tickets, knowledgeRows, quickRows, agents] = await Promise.all([
+    allAsync('SELECT * FROM stores WHERE tenant_id = ? ORDER BY sort ASC, rowid ASC', t),
+    loadConversationsAsync(t, scope),
+    loadTicketsAsync(t, scope),
+    allAsync('SELECT * FROM knowledge WHERE tenant_id = ? ORDER BY rowid ASC', t),
+    allAsync('SELECT * FROM quick_replies WHERE tenant_id = ? ORDER BY sort ASC', t),
+    allAsync("SELECT id,name,role,status FROM users WHERE tenant_id = ? AND status='active' ORDER BY rowid ASC", t),
+  ]);
+  const stores = storeRows
     .filter((s) => !scope || scope.indexOf(String(s.id)) >= 0)
     .map((s) => {
       /* 对外消息接入口：每个店铺都有，买家从这里发消息就能进工作台 */
@@ -19,11 +29,9 @@ route('GET', '/api/bootstrap', async (c) => {
       } catch (e) { box = null; }
       return { id: s.id, name: s.name, platform: s.platform, short: s.short, color: s.color, account: s.account, status: s.status, inbox: box };
     });
-  const conversations = loadConversations(t, scope);
-  const tickets = loadTickets(t, scope);
-  const knowledge = all('SELECT * FROM knowledge WHERE tenant_id = ? ORDER BY rowid ASC', t)
+  const knowledge = knowledgeRows
     .map((k) => ({ id: k.id, q: k.q, a: k.a, materialId: k.material_id || '' }));
-  const quickReplies = all('SELECT * FROM quick_replies WHERE tenant_id = ? ORDER BY sort ASC', t).map((q) => q.text);
+  const quickReplies = quickRows.map((q) => q.text);
   const cfg = llm.getAiConfig(t);
   let dash = getSetting(t, 'dashboard', null);
   /* 看板里的店铺排行 / 平台分布也只保留授权范围内的店铺 */
@@ -35,7 +43,6 @@ route('GET', '/api/bootstrap', async (c) => {
       platformDist: (dash.platformDist || []).filter((p) => allowedPlatforms.has(String(p.name))),
     };
   }
-  const agents = all("SELECT id,name,role,status FROM users WHERE tenant_id = ? AND status='active' ORDER BY rowid ASC", t);
 
   return sendJSON(c.res, 200, {
     user: auth.safeUser(c.user, c.tenant),
