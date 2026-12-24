@@ -121,7 +121,7 @@ route('GET', '/api/materials/:id/preview', async (c) => {
 
   if (ext === '.pdf' || ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.mp4', '.webm', '.mov'].includes(ext)) {
     // 浏览器原生可渲染：直接内联返回
-    serveFile(c.res, filePath);
+    serveFile(c.res, filePath, c.req);
     return;
   }
   if (ext === '.txt' || ext === '.csv' || ext === '.md') {

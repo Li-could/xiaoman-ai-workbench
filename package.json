@@ -1,14 +1,16 @@
 {
   "name": "xiaoman-ai-workbench",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "description": "小满AI · 电商客服工作台（全栈）：MySQL 持久化、注册登录、多店铺会话聚合、多租户权限、AI 知识问答(RAG)、SSE 流式对话、Function Calling、售后工单、数据看板、后台管理",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node cluster.js",
     "dev": "node server.js",
+    "start:single": "node server.js",
     "db:check": "node tools/db-check.js",
     "db:migrate": "node tools/migrate-sqlite-to-mysql.js",
+    "loadtest": "node tools/load-test.js",
     "test": "node --test test/",
     "test:e2e": "node tools/smoke-test.js"
   },

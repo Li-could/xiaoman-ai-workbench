@@ -24,7 +24,7 @@ const { loadEnv } = require('./lib/env');
 loadEnv();
 
 const dbm = require('./lib/db');
-const { all, get, run, uid, nowISO, nowHM, getSetting, setSetting, audit } = dbm;
+const { all, get, run, uid, nowISO, nowHM, getSetting, setSetting, audit, getAsync } = dbm;
 const auth = require('./lib/auth');
 const seed = require('./lib/seed');
 const llm = require('./lib/llm');
@@ -35,6 +35,7 @@ const { productImage } = require('./lib/product-images');
 const rag = require('./lib/rag');
 const tools = require('./lib/tools');
 const platformsLib = require('./lib/platforms');
+const compress = require('./lib/compress');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -52,7 +53,7 @@ try {
    通用工具（P1-⑥ 已下沉至 lib/http-helpers.js / lib/views.js / lib/biz-helpers.js）
    ================================================================== */
 const { MIME, logFatal, ALLOWED_ORIGINS, applyCORS, originAllowed, sendJSON, readBody, readBuffer, parseMultipart, buckets, RATE_WINDOW_MS, RATE_TTL_MS, rateLimited } = require('./lib/http-helpers');
-const { OPEN_WRITE_PATHS, canWrite, platformOf, parsePayload, convView, msgView, scopedStoreIds, scopeWhere, loadConversations, feedConversations, loadTickets, safeJSON } = require('./lib/views');
+const { OPEN_WRITE_PATHS, canWrite, platformOf, parsePayload, convView, msgView, scopedStoreIds, scopeWhere, loadConversations, feedConversations, loadTickets, safeJSON, loadConversationsAsync, feedConversationsAsync, loadTicketsAsync } = require('./lib/views');
 const { route, routes, baseUrl, callbackUrl, storeWithIntegration, storeStats, inboxViewFor, IMG_HOSTS, DEFAULT_TMC_TOPICS, bridgeState, SNAP_DIR, DEFAULT_SYS_CFG, rulesOf, CARRIERS, CARRIER_PREFIX, deriveShipping, orderTimeline, allowedPlatforms, DEFAULT_STORE_CFG, storeOf, KB_TYPE_LABEL, canManageStorePlatform, aiChatHandler, aiAllowedPlatforms, chatCompletions, streamToCapture, permsFromBody, relTime, decodeTextFile, rtfToText, previewHtml } = require('./lib/biz-helpers');
 process.on('uncaughtException', (err) => logFatal('uncaughtException', err));
 process.on('unhandledRejection', (reason) => logFatal('unhandledRejection', reason));
@@ -340,20 +341,31 @@ const PAGES = {
   '/admin': 'admin.html',
 };
 
-function serveFile(res, filePath) {
+function serveFile(res, filePath, req) {
   fs.stat(filePath, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('404 Not Found'); return; }
     const ext = path.extname(filePath).toLowerCase();
     const noCache = ['.html', '.css', '.js', '.json'].includes(ext);
+    /* ETag 协商缓存：内容没变直接 304，配合 no-cache 也能省掉重复传输 */
+    const etag = 'W/"' + st.size + '-' + Math.floor(st.mtimeMs) + '"';
+    const inm = req && req.headers['if-none-match'];
+    if (inm && String(inm).includes(etag)) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': noCache ? 'no-cache' : 'public, max-age=604800' });
+      res.end();
+      return;
+    }
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': noCache ? 'no-cache' : 'public, max-age=604800',
+      ETag: etag,
     });
     fs.createReadStream(filePath).pipe(res);
   });
 }
 
 const server = http.createServer(async (req, res) => {
+  /* P1 性能：透明 gzip/Brotli 压缩（SSE/二进制自动直通，详见 lib/compress.js） */
+  compress.wrapResponse(req, res);
   const u = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
   const pathname = decodeURIComponent(u.pathname);
   const ip = (req.socket.remoteAddress || 'x').replace('::ffff:', '');
@@ -380,10 +392,11 @@ const server = http.createServer(async (req, res) => {
     const ctx = { req, res, ip, params: {}, query: u.searchParams, body: {} };
     const token = auth.tokenFromReq(req);
     ctx.token = token;
-    const row = auth.userByToken(token);
+    /* 生产高并发：会话/租户查询走异步通道，不再阻塞事件循环（P1-⑤ 方案 B 热路径） */
+    const row = await auth.userByTokenAsync(token);
     if (row) {
       ctx.user = row;
-      ctx.tenant = get('SELECT * FROM tenants WHERE id = ?', row.tenant_id);
+      ctx.tenant = await getAsync('SELECT * FROM tenants WHERE id = ?', row.tenant_id);
     }
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) {
       const ct = req.headers['content-type'] || '';
@@ -442,7 +455,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' || req.method === 'HEAD') {
     /* 买家在线咨询页：/c/<店铺短码>，免登录 */
     if (/^\/c\/[a-z0-9_-]{4,24}\/?$/i.test(pathname)) {
-      return serveFile(res, path.join(PUBLIC_DIR, 'consult.html'));
+      return serveFile(res, path.join(PUBLIC_DIR, 'consult.html'), req);
     }
     let rel = PAGES[pathname];
     if (rel) {
@@ -459,14 +472,14 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(302, { Location: '/app' });
         return res.end();
       }
-      return serveFile(res, path.join(PUBLIC_DIR, rel));
+      return serveFile(res, path.join(PUBLIC_DIR, rel), req);
     }
 
     // 静态资源（防目录穿越）
     const safe = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '').replace(/^\/+/, '');
     const filePath = path.join(PUBLIC_DIR, safe);
     if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end('forbidden'); }
-    return serveFile(res, filePath);
+    return serveFile(res, filePath, req);
   }
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -492,9 +505,35 @@ server.on('error', (err) => {
    P1-⑥ 路由按域拆分：注入共享上下文并加载路由模块
    必须在所有顶层定义完成后、主循环前执行（路由模块加载即注册）。
    ================================================================== */
-Object.assign(require('./lib/route-context'), { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SYS_CFG, DEFAULT_TMC_TOPICS, IMG_HOSTS, KB_TYPE_LABEL, MIME, OPEN_WRITE_PATHS, PAGES, PORT, PUBLIC_DIR, RATE_TTL_MS, RATE_WINDOW_MS, ROOT, SNAP_DIR, aiAllowedPlatforms, aiChatHandler, all, allowedPlatforms, applyCORS, audit, auth, autoReply, baseUrl, bridgeOutbox, bridgeState, buckets, callbackUrl, canManageStorePlatform, canWrite, chatCompletions, connectors, convView, dbm, decodeTextFile, deriveShipping, feedConversations, flowEngine, fs, get, getSetting, http, inbox, inboxViewFor, learnItemKnowledge, llm, loadConversations, loadEnv, loadTickets, logFatal, msgView, notifyPush, nowHM, nowISO, orderTimeline, originAllowed, parseMultipart, parsePayload, path, permsFromBody, platformOf, platforms, platformsLib, poller, previewHtml, productImage, rag, rateLimited, readBody, readBuffer, relTime, route, routes, rtfToText, rulesOf, run, safeJSON, scopeWhere, scopedStoreIds, secret, seed, sendJSON, serveFile, server, setSetting, storeAuth, storeOf, storeStats, storeWithIntegration, streamToCapture, sync, tools, uid });
+Object.assign(require('./lib/route-context'), { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SYS_CFG, DEFAULT_TMC_TOPICS, IMG_HOSTS, KB_TYPE_LABEL, MIME, OPEN_WRITE_PATHS, PAGES, PORT, PUBLIC_DIR, RATE_TTL_MS, RATE_WINDOW_MS, ROOT, SNAP_DIR, aiAllowedPlatforms, aiChatHandler, all, allowedPlatforms, applyCORS, audit, auth, autoReply, baseUrl, bridgeOutbox, bridgeState, buckets, callbackUrl, canManageStorePlatform, canWrite, chatCompletions, connectors, convView, dbm, decodeTextFile, deriveShipping, feedConversations, flowEngine, fs, get, getSetting, http, inbox, inboxViewFor, learnItemKnowledge, llm, loadConversations, loadEnv, loadTickets, logFatal, msgView, notifyPush, nowHM, nowISO, orderTimeline, originAllowed, parseMultipart, parsePayload, path, permsFromBody, platformOf, platforms, platformsLib, poller, previewHtml, productImage, rag, rateLimited, readBody, readBuffer, relTime, route, routes, rtfToText, rulesOf, run, safeJSON, scopeWhere, scopedStoreIds, secret, seed, sendJSON, serveFile, server, setSetting, storeAuth, storeOf, storeStats, storeWithIntegration, streamToCapture, sync, tools, uid, allAsync: dbm.allAsync, getAsync: dbm.getAsync, runAsync: dbm.runAsync, loadConversationsAsync, feedConversationsAsync, loadTicketsAsync });
 const routeManifest = require('./routes/_manifest.json');
 for (const domain of routeManifest) require('./routes/' + domain + '.js');
+
+/* 生产化：Keep-Alive 超时必须大于常见 LB/Nginx 的 60s，
+   否则会出现「服务端先断、代理复用到半死连接」的偶发 502 */
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+
+/* 优雅退出：停止接收新连接 → 等进行中请求完成 → 释放 DB 连接池。
+   PM2 reload / cluster 主进程转发信号时走这里，10 秒兜底强断。 */
+let closing = false;
+function gracefulShutdown(signal) {
+  if (closing) return;
+  closing = true;
+  console.log(`\n  收到 ${signal}，优雅退出中：停止接收新连接…`);
+  try { poller.stop(); } catch (e) { /* ignore */ }
+  server.close(() => {
+    try { dbm.close(); } catch (e) { /* ignore */ }
+    process.exit(0);
+  });
+  setTimeout(() => {
+    try { server.closeAllConnections(); } catch (e) { /* ignore */ }
+    try { dbm.close(); } catch (e) { /* ignore */ }
+    process.exit(0);
+  }, 10000).unref();
+}
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 server.listen(PORT, async () => {
   /* 启动自清扫：把误抓进来的平台系统号/后台菜单会话清掉（旧版扩展、异常推送兜底） */
@@ -515,9 +554,17 @@ server.listen(PORT, async () => {
     console.log('  演示账号   admin@xiaoman.ai / xiaoman123   （管理员）');
     console.log('             agent@xiaoman.ai / xiaoman123   （客服坐席）');
   }
-  const poll = poller.start(process.env.TMC_POLL_MS === undefined ? 60000 : Number(process.env.TMC_POLL_MS));
   console.log(`  平台接入   淘宝/天猫 TOP（真实接口，凭据加密存储）`);
-  console.log(`  消息拉取   ${poll.started ? 'TMC 轮询已开启 · 每 ' + Math.round(poll.intervalMs / 1000) + ' 秒' : '已关闭（TMC_POLL_MS）'}`);
+  /* 多进程模式下只有 leader 进程跑 TMC 轮询（cluster.js 会给首个工作进程
+     注入 POLL_LEADER=1，其余为 0），避免每个进程重复拉取同一份平台消息 */
+  if (process.env.POLL_LEADER !== '0') {
+    const poll = poller.start(process.env.TMC_POLL_MS === undefined ? 60000 : Number(process.env.TMC_POLL_MS));
+    console.log(`  消息拉取   ${poll.started ? 'TMC 轮询已开启 · 每 ' + Math.round(poll.intervalMs / 1000) + ' 秒' : '已关闭（TMC_POLL_MS）'}`);
+  } else {
+    console.log('  消息拉取   本进程不轮询（集群非 leader，由 leader 进程负责）');
+  }
   console.log('  ──────────────────────────────────────────');
   console.log('');
 });
+
+module.exports = { server, gracefulShutdown };

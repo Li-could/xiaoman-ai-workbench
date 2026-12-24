@@ -3,7 +3,7 @@
  * 路由模块（P1-⑥ 按域拆分，自动生成）：conversations
  * 依赖从 lib/route-context 注入，路由函数体与拆分前完全一致。
  */
-const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SYS_CFG, DEFAULT_TMC_TOPICS, IMG_HOSTS, KB_TYPE_LABEL, MIME, OPEN_WRITE_PATHS, PAGES, PORT, PUBLIC_DIR, RATE_TTL_MS, RATE_WINDOW_MS, ROOT, SNAP_DIR, aiAllowedPlatforms, aiChatHandler, all, allowedPlatforms, applyCORS, audit, auth, autoReply, baseUrl, bridgeOutbox, bridgeState, buckets, callbackUrl, canManageStorePlatform, canWrite, chatCompletions, connectors, convView, dbm, decodeTextFile, deriveShipping, feedConversations, flowEngine, fs, get, getSetting, http, inbox, inboxViewFor, lastSweep, learnItemKnowledge, llm, loadConversations, loadEnv, loadTickets, logFatal, msgView, notifyPush, nowHM, nowISO, orderTimeline, originAllowed, parseMultipart, parsePayload, path, permsFromBody, platformOf, platforms, platformsLib, poller, previewHtml, productImage, rag, rateLimited, readBody, readBuffer, relTime, route, routes, rtfToText, rulesOf, run, safeJSON, scopeWhere, scopedStoreIds, secret, seed, sendJSON, serveFile, server, setSetting, storeAuth, storeOf, storeStats, storeWithIntegration, streamToCapture, sync, tools, uid } = require('../lib/route-context');
+const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SYS_CFG, DEFAULT_TMC_TOPICS, IMG_HOSTS, KB_TYPE_LABEL, MIME, OPEN_WRITE_PATHS, PAGES, PORT, PUBLIC_DIR, RATE_TTL_MS, RATE_WINDOW_MS, ROOT, SNAP_DIR, aiAllowedPlatforms, aiChatHandler, all, allowedPlatforms, applyCORS, audit, auth, autoReply, baseUrl, bridgeOutbox, bridgeState, buckets, callbackUrl, canManageStorePlatform, canWrite, chatCompletions, connectors, convView, dbm, decodeTextFile, deriveShipping, feedConversations, allAsync, feedConversationsAsync, flowEngine, fs, get, getSetting, http, inbox, inboxViewFor, lastSweep, learnItemKnowledge, llm, loadConversations, loadEnv, loadTickets, logFatal, msgView, notifyPush, nowHM, nowISO, orderTimeline, originAllowed, parseMultipart, parsePayload, path, permsFromBody, platformOf, platforms, platformsLib, poller, previewHtml, productImage, rag, rateLimited, readBody, readBuffer, relTime, route, routes, rtfToText, rulesOf, run, safeJSON, scopeWhere, scopedStoreIds, secret, seed, sendJSON, serveFile, server, setSetting, storeAuth, storeOf, storeStats, storeWithIntegration, streamToCapture, sync, tools, uid } = require('../lib/route-context');
 
 route('POST', '/api/conversations/read-all', async (c) => {
   run('UPDATE conversations SET unread = 0 WHERE tenant_id = ?', c.tenant.id);
@@ -90,12 +90,16 @@ route('GET', '/api/conversations/feed', async (c) => {
   const since = String(c.query.get('since') || '') || new Date(Date.now() - 60000).toISOString();
   const scope = scopedStoreIds(c.user);
   const sw = scopeWhere(scope, 'store_id');
-  const ids = all(`SELECT id FROM conversations WHERE tenant_id = ?${sw.sql}`, c.tenant.id, ...sw.params).map((r) => r.id);
+  /* 生产高并发：轮询接口是系统内 QPS 最高的读路径，全异步 + 两查并行 */
+  const [idRows, conversations] = await Promise.all([
+    allAsync(`SELECT id FROM conversations WHERE tenant_id = ?${sw.sql}`, c.tenant.id, ...sw.params),
+    feedConversationsAsync(c.tenant.id, since, scope),
+  ]);
   return sendJSON(c.res, 200, {
     ok: true,
     at: nowISO(),
-    conversations: feedConversations(c.tenant.id, since, scope),
-    ids,
+    conversations,
+    ids: idRows.map((r) => r.id),
   });
 });
 
