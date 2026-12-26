@@ -9,7 +9,7 @@ route('GET', '/api/dashboard', async (c) => {
   const t = c.tenant.id;
   const scope = scopedStoreIds(c.user);
   const swCv = scopeWhere(scope, 'store_id');
-  const base = getSetting(t, 'dashboard', {});
+  const base = !scope && process.env.NODE_ENV !== 'production' ? getSetting(t, 'dashboard', {}) : {};
   const convCount = get(`SELECT COUNT(*) AS n FROM conversations WHERE tenant_id = ?${swCv.sql}`, t, ...swCv.params).n;
   const unread = get(`SELECT COALESCE(SUM(unread),0) AS n FROM conversations WHERE tenant_id = ?${swCv.sql}`, t, ...swCv.params).n;
   const tk = all(`SELECT status, COUNT(*) AS n FROM tickets WHERE tenant_id = ?${swCv.sql} GROUP BY status`, t, ...swCv.params);
@@ -20,7 +20,15 @@ route('GET', '/api/dashboard', async (c) => {
     `SELECT COUNT(*) AS n FROM messages m JOIN conversations cv ON cv.id = m.conv_id WHERE cv.tenant_id = ?${swM.sql}`,
     t, ...swM.params
   ).n;
+  const storeScope = scopeWhere(scope,'s.id');
+  const stores = all(`SELECT s.id,s.name,s.platform,COUNT(cv.id) AS total,COALESCE(SUM(cv.unread),0) AS unread,
+      SUM(CASE WHEN cv.status='ai' THEN 1 ELSE 0 END) AS ai,
+      SUM(CASE WHEN cv.status='human' THEN 1 ELSE 0 END) AS human,
+      SUM(CASE WHEN cv.status='waiting' THEN 1 ELSE 0 END) AS waiting
+    FROM stores s LEFT JOIN conversations cv ON cv.store_id=s.id AND cv.tenant_id=s.tenant_id
+    WHERE s.tenant_id=?${storeScope.sql} GROUP BY s.id,s.name,s.platform ORDER BY total DESC`,t,...storeScope.params);
   return sendJSON(c.res, 200, {
+    stores,
     ...base,
     live: {
       conversations: convCount,

@@ -1,26 +1,25 @@
 #!/usr/bin/env bash
-# 小满AI客服工作台 —— 一键部署/更新到腾讯云香港服务器
-# 用法（Git Bash / Linux / macOS）：
-#   bash tools/deploy-cloud.sh
-# 默认会交互式询问服务器密码；想免密可先做 SSH 密钥登录：
-#   ssh-copy-id root@your.server.ip
-set -e
-
-HOST="${DEPLOY_HOST:-your.server.ip}"
-USER="${DEPLOY_USER:-root}"
+# 仅用于已有 HTTPS、独立环境变量、备份及 systemd 服务的目标主机。
+set -euo pipefail
+: "${DEPLOY_HOST:?请设置目标主机 DEPLOY_HOST}"
+: "${DEPLOY_USER:?请设置部署账号 DEPLOY_USER}"
 DIR="${DEPLOY_DIR:-/opt/xiaoman-workbench}"
 SERVICE="${DEPLOY_SERVICE:-xiaoman.service}"
-
+[[ "$DIR" =~ ^/[a-zA-Z0-9_/.-]+$ && "$DIR" != *..* && "$DIR" != / ]]
+[[ "$SERVICE" =~ ^[a-zA-Z0-9_.@-]+$ ]]
 cd "$(dirname "$0")/.."
-echo "==> 上传代码到 ${USER}@${HOST}:${DIR}"
-tar czf - --exclude=node_modules --exclude=.git --exclude=data --exclude='*.log' . \
-  | ssh -o StrictHostKeyChecking=no "$USER@$HOST" \
-    "tar xzf - -C $DIR \
-     && cd $DIR \
-     && npm install --omit=dev --registry=https://registry.npmmirror.com \
-     && sudo systemctl restart $SERVICE \
-     && sleep 4 \
-     && curl -s -o /dev/null -w '服务状态: %{http_code}\n' http://127.0.0.1:8787/login \
-     && systemctl is-active $SERVICE"
-
-echo "==> 完成：https://your-domain.example.com"
+python3 tools/package-release.py
+file="dist/xiaoman-ai-$(node -p "require('./package.json').version")-rc.zip"
+# 不复制本地 .env、数据、上传文件或 Git 工作区。仅允许 SSH 已校验的主机。
+ssh -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "
+  set -eu
+  cd '$DIR'
+  tmp=\$(mktemp)
+  trap 'rm -f \"\$tmp\"' EXIT
+  cat > \"\$tmp\"
+  unzip -oq \"\$tmp\"
+  npm ci --omit=dev --ignore-scripts
+  sudo systemctl restart '$SERVICE'
+  curl --retry 8 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8787/api/health
+  systemctl is-active '$SERVICE'
+" < "$file"

@@ -7,7 +7,8 @@ const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SY
 
 route('GET', '/api/notifications', async (c) => {
   const t = c.tenant.id;
-  const items = all('SELECT * FROM notifications WHERE tenant_id = ? ORDER BY created_at DESC', t)
+  const sw = scopeWhere(scopedStoreIds(c.user), 'store_id');
+  const items = all('SELECT * FROM notifications WHERE tenant_id = ?' + sw.sql + ' ORDER BY created_at DESC', t, ...sw.params)
     .map((n) => ({
       id: n.id, type: n.type, title: n.title, body: n.body,
       level: n.level, read: !!n.read, time: relTime(n.created_at),
@@ -16,7 +17,8 @@ route('GET', '/api/notifications', async (c) => {
 });
 
 route('POST', '/api/notifications/read-all', async (c) => {
-  run('UPDATE notifications SET read = 1 WHERE tenant_id = ?', c.tenant.id);
+  const sw = scopeWhere(scopedStoreIds(c.user), 'store_id');
+  run('UPDATE notifications SET read = 1 WHERE tenant_id = ?' + sw.sql, c.tenant.id, ...sw.params);
   return sendJSON(c.res, 200, { ok: true });
 });
 

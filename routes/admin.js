@@ -23,7 +23,7 @@ route('GET', '/api/admin/users', async (c) => {
         storeOnline: mine.filter((s) => s.status === 'active').length,
         stores: mine.map((s) => ({ id: s.id, name: s.name, status: s.status, platform: s.platform, color: s.color, short: s.short })),
         permissions: auth.parsePermissions(u.permissions),
-        online: !!(get('SELECT 1 AS x FROM sessions WHERE user_id = ? AND expires_at > ?', u.id, Date.now())),
+        online: require('../lib/shared-session').enabled ? null : !!(get('SELECT 1 AS x FROM sessions WHERE user_id = ? AND expires_at > ?', u.id, Date.now())),
       };
     }),
     allStores: stores.map((s) => ({ id: s.id, name: s.name, status: s.status, platform: s.platform, color: s.color, short: s.short })),
@@ -37,13 +37,13 @@ route('POST', '/api/admin/users', async (c) => {
   const role = c.body.role === 'admin' ? 'admin' : 'agent';
   if (name.length < 2) return sendJSON(c.res, 400, { error: '姓名至少 2 个字符' });
   if (!auth.validEmail(email)) return sendJSON(c.res, 400, { error: '邮箱格式不正确' });
-  if (password.length < 6) return sendJSON(c.res, 400, { error: '初始密码至少 6 位' });
+  if (!auth.validNewPassword(password)) return sendJSON(c.res, 400, { error: '初始密码需为 12 至 256 位' });
   if (get('SELECT id FROM users WHERE email = ?', email)) {
     return sendJSON(c.res, 409, { error: '该邮箱已被使用' });
   }
   const id = uid('us');
-  const points = Math.max(0, parseInt(c.body.points, 10) || 1000);
-  const storeIds = Array.isArray(c.body.storeIds) ? c.body.storeIds.map(String).filter(Boolean).join(',') : '';
+  const points = c.body.points == null ? 1000 : Math.max(0, parseInt(c.body.points, 10) || 0);
+  const storeIds = Array.isArray(c.body.storeIds) ? c.body.storeIds.map(String).filter(s => get('SELECT id FROM stores WHERE id=? AND tenant_id=?',s,c.tenant.id)).join(',') : '';
   const perms = permsFromBody(c.body);
   run(
     `INSERT INTO users (id,tenant_id,name,email,password,role,status,title,points,store_ids,permissions,created_at)
@@ -62,19 +62,21 @@ route('PUT', '/api/admin/users/:id', async (c) => {
   if (u.id === c.user.id && c.body.status === 'disabled') {
     return sendJSON(c.res, 400, { error: '不能禁用自己' });
   }
-  if (c.body.password) {
-    if (String(c.body.password).length < 6) return sendJSON(c.res, 400, { error: '密码至少 6 位' });
-    run('UPDATE users SET password = ? WHERE id = ?', auth.hashPassword(c.body.password), u.id);
-    run('DELETE FROM sessions WHERE user_id = ?', u.id);
+  if (u.id === c.user.id && c.body.role === 'agent') return sendJSON(c.res,400,{error:'不能降级自己的管理员权限'});
+  if (c.body.password && !auth.validNewPassword(c.body.password)) {
+    return sendJSON(c.res, 400, { error: '密码需为 12 至 256 位' });
   }
-  run(
+  const changes = [[
     'UPDATE users SET name = ?, role = ?, status = ?, title = ? WHERE id = ?',
     String(c.body.name || u.name),
     ['admin', 'agent'].includes(c.body.role) ? c.body.role : u.role,
     ['active', 'disabled'].includes(c.body.status) ? c.body.status : u.status,
     String(c.body.title ?? u.title),
     u.id
-  );
+  ]];
+  if (c.body.password) changes.push(['UPDATE users SET password = ? WHERE id = ?', auth.hashPassword(c.body.password), u.id]);
+  if (c.body.status === 'disabled' || c.body.password) auth.revokeSessions(u.id, changes);
+  else run(...changes[0]);
   if (c.body.points !== undefined) {
     const pts = Math.max(0, parseInt(c.body.points, 10) || 0);
     run('UPDATE users SET points = ? WHERE id = ?', pts, u.id);
@@ -97,9 +99,8 @@ route('POST', '/api/admin/users/:id/password', async (c) => {
   const u = get('SELECT * FROM users WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
   if (!u) return sendJSON(c.res, 404, { error: '成员不存在' });
   const pwd = String(c.body.password || '');
-  if (pwd.length < 6) return sendJSON(c.res, 400, { error: '密码至少 6 位' });
-  run('UPDATE users SET password = ? WHERE id = ?', auth.hashPassword(pwd), u.id);
-  if (u.id !== c.user.id) run('DELETE FROM sessions WHERE user_id = ?', u.id);
+  if (!auth.validNewPassword(pwd)) return sendJSON(c.res, 400, { error: '密码需为 12 至 256 位' });
+  auth.revokeSessions(u.id, [['UPDATE users SET password = ? WHERE id = ?', auth.hashPassword(pwd), u.id]]);
   audit(c.tenant.id, c.user, '修改密码', u.email, c.ip);
   return sendJSON(c.res, 200, { ok: true });
 }, { auth: 'admin' });
@@ -110,7 +111,10 @@ route('DELETE', '/api/admin/users/:id', async (c) => {
   if (u.id === c.user.id) return sendJSON(c.res, 400, { error: '不能删除自己' });
   const admins = get("SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND role='admin' AND status='active'", c.tenant.id).n;
   if (u.role === 'admin' && admins <= 1) return sendJSON(c.res, 400, { error: '至少保留一名管理员' });
-  run('DELETE FROM sessions WHERE user_id = ?', u.id);
+  auth.revokeSessions(u.id,[
+    ['DELETE FROM login_links WHERE user_id=?',u.id],
+    ['DELETE FROM login_challenges WHERE user_id=?',u.id],
+  ]);
   run('DELETE FROM users WHERE id = ?', u.id);
   audit(c.tenant.id, c.user, '删除成员', u.email, c.ip);
   return sendJSON(c.res, 200, { ok: true });

@@ -84,7 +84,7 @@
     return new Promise((resolve) => {
       if (!ctxOk()) { shutdown(); return resolve(null); }
       try {
-        chrome.storage.sync.get({ hookUrl: '', enabled: true, selectors: null, onlyUnread: true, autoHarvest: true }, (v) => {
+        chrome.storage.local.get({ hookUrl: '', enabled: true, selectors: null, onlyUnread: true, autoHarvest: false }, (v) => {
           /* chrome.runtime.lastError 存在说明调用失败（如上下文失效） */
           if (chrome.runtime.lastError) {
             if (isInvalidErr(chrome.runtime.lastError)) shutdown();

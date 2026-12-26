@@ -10,7 +10,9 @@ route('GET', '/api/ai/config', async (c) => {
 });
 
 route('POST', '/api/ai/config', async (c) => {
-  const cfg = llm.saveAiConfig(c.tenant.id, c.body || {});
+  let cfg;
+  try { cfg = llm.saveAiConfig(c.tenant.id, c.body || {}); }
+  catch (err) { return sendJSON(c.res,400,{ error: err.message.startsWith('MySQL') ? '保存模型配置失败' : err.message }); }
   audit(c.tenant.id, c.user, '更新 AI 配置', cfg.model, c.ip);
   return sendJSON(c.res, 200, { ok: true, ...llm.publicAi(cfg) });
 });
@@ -26,11 +28,8 @@ route('POST', '/api/chat', aiChatHandler);
 
 route('POST', '/api/ai/adopt', async (c) => {
   if (c.body.convId) {
-    run(
-      `UPDATE conv_ai_logs SET adopted = 1 WHERE id = (
-         SELECT id FROM conv_ai_logs WHERE tenant_id = ? AND conv_id = ? ORDER BY id DESC LIMIT 1)`,
-      c.tenant.id, c.body.convId
-    );
+    const row = get('SELECT id FROM conv_ai_logs WHERE tenant_id=? AND conv_id=? ORDER BY id DESC LIMIT 1',c.tenant.id,c.body.convId);
+    if (row) run('UPDATE conv_ai_logs SET adopted=1 WHERE id=? AND tenant_id=?',row.id,c.tenant.id);
   }
   return sendJSON(c.res, 200, { ok: true });
 });

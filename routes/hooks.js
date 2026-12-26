@@ -11,8 +11,8 @@ route('GET', '/api/hooks/inbox/:token', async (c) => {
   return sendJSON(c.res, 200, {
     ok: true,
     store: { id: s.id, name: s.name },
-    usage: '该地址为小满消息桥 Webhook，请以 POST JSON 方式推送消息，字段：text(必填) / name / visitor / channel / order_no / product / amount',
-    example: { text: '买家消息内容', name: '买家昵称', channel: 'web_拼多多' },
+    usage: '该地址为小满消息桥 Webhook，请以 POST JSON 方式推送消息，必填 text 和 visitor，可选 messageId（用于去重）、name、order_no、product、amount',
+    example: { text: '买家消息内容', name: '买家昵称', visitor: 'buyer-123', messageId: 'evt-123' },
   });
 }, { auth: 'none' });
 
@@ -22,12 +22,20 @@ route('POST', '/api/hooks/inbox/:token', async (c) => {
   const b = c.body || {};
   const text = String(b.text || b.content || b.msg || b.message || b.question || '').trim();
   if (!text) return sendJSON(c.res, 400, { error: '缺少消息内容（text / content / msg 任一）' });
+  const channel = String(b.channel || 'webhook').slice(0, 24);
+  const visitor = String(b.visitor || b.visitor_id || b.visitorId || b.openid || b.uid || b.buyer_id || '').trim();
+  if (!visitor || visitor.length > 64) return sendJSON(c.res, 400, { error: '请提供稳定且不超过 64 字符的访客编号' });
+  const externalId = String(b.messageId || b.eventId || b.message_id || '').trim();
+  const eventKey = externalId ? require('node:crypto').createHash('sha256')
+    .update(JSON.stringify([s.tenant_id, s.id, visitor, externalId])).digest('hex') : null;
+  const prev = eventKey && get('SELECT id,conv_id FROM messages WHERE event_key=? AND tenant_id=?', eventKey, s.tenant_id);
+  if (prev) return sendJSON(c.res, 200, { ok: true, duplicate: true, convId: prev.conv_id, messageId: prev.id });
   const r = await inbox.receive({
     store: s,
     text,
     name: String(b.name || b.customer || b.nick || b.buyer_nick || b.user || b.from || '').slice(0, 40),
-    visitorId: String(b.visitor || b.visitor_id || b.visitorId || b.openid || b.uid || b.buyer_id || '').slice(0, 64),
-    channel: String(b.channel || 'webhook').slice(0, 24),
+    visitorId: visitor, eventKey,
+    channel: channel.startsWith('web_') ? channel : 'webhook',
     orderNo: String(b.order_no || b.orderNo || b.tid || ''),
     product: String(b.product || b.title || b.item_title || ''),
     amount: String(b.amount || b.payment || ''),
@@ -51,7 +59,7 @@ route('POST', '/api/hooks/inbox/:token/thread', async (c) => {
     });
     return sendJSON(c.res, 200, { ok: true, ...r });
   } catch (e) {
-    return sendJSON(c.res, 400, { ok: false, error: String(e.message || e) });
+    return sendJSON(c.res, 400, { ok: false, error: process.env.NODE_ENV === 'production' ? '聊天记录导入失败，请检查数据格式' : String(e.message || e) });
   }
 }, { auth: 'none' });
 

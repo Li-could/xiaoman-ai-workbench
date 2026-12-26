@@ -14,18 +14,23 @@ route('POST', '/api/tickets/:id/status', async (c) => {
   if (_scope && _scope.indexOf(String(t.store_id)) < 0) {
     return sendJSON(c.res, 403, { error: '该工单所属店铺不在你的授权范围内' });
   }
-  run('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?', status, nowISO(), t.id);
+  if (status === t.status) return sendJSON(c.res, 200, { ok: true, ...require('../lib/service').sla(t, require('../lib/service').policy(c.tenant.id)) });
+  const updated = nowISO();
+  const service = require('../lib/service');
+  const result = service.sla({ ...t, status, updated_at: updated },service.policy(c.tenant.id));
+  run('UPDATE tickets SET status = ?, updated_at = ?, due_at=? WHERE id = ?', status, updated, result.dueAt, t.id);
   run('INSERT INTO ticket_events (tenant_id,ticket_id,time,text,actor) VALUES (?,?,?,?,?)',
     c.tenant.id, t.id, '今天 ' + nowHM(),
     '状态更新为「' + { pending: '待处理', processing: '处理中', done: '已完成' }[status] + '」',
     c.user.name);
-  return sendJSON(c.res, 200, { ok: true });
+  return sendJSON(c.res, 200, { ok: true, ...result });
 });
 
 route('POST', '/api/tickets/:id/events', async (c) => {
   const text = String(c.body.text || '').slice(0, 500).trim();
   if (!text) return sendJSON(c.res, 400, { error: '内容为空' });
   const _tk = get('SELECT * FROM tickets WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
+  if (!_tk) return sendJSON(c.res, 404, { error: '工单不存在' });
   if (_tk) {
     const _scope = scopedStoreIds(c.user);
     if (_scope && _scope.indexOf(String(_tk.store_id)) < 0) {

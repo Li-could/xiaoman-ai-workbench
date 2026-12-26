@@ -7,16 +7,17 @@ const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SY
 
 route('GET', '/api/bootstrap', async (c) => {
   const t = c.tenant.id;
+  const can = key => require('../lib/access').visible(c.user,key);
   const scope = scopedStoreIds(c.user); /* 子账号只能看到被勾选的「可接管店铺」 */
   /* 生产高并发：六大读操作相互独立，全异步并行（P1-⑤ 方案 B 热路径）。
      原来串行 6 段查询每段都阻塞事件循环，并行后总耗时≈最长一段。 */
   const [storeRows, conversations, tickets, knowledgeRows, quickRows, agents] = await Promise.all([
     allAsync('SELECT * FROM stores WHERE tenant_id = ? ORDER BY sort ASC, rowid ASC', t),
-    loadConversationsAsync(t, scope),
-    loadTicketsAsync(t, scope),
+    can('inbox') ? loadConversationsAsync(t,scope) : [],
+    can('aftersales') ? loadTicketsAsync(t,scope) : [],
     allAsync('SELECT * FROM knowledge WHERE tenant_id = ? ORDER BY rowid ASC', t),
     allAsync('SELECT * FROM quick_replies WHERE tenant_id = ? ORDER BY sort ASC', t),
-    allAsync("SELECT id,name,role,status FROM users WHERE tenant_id = ? AND status='active' ORDER BY rowid ASC", t),
+    allAsync("SELECT id,name,role,status,tenant_id,store_ids,permissions FROM users WHERE tenant_id = ? AND status='active' ORDER BY rowid ASC", t),
   ]);
   const stores = storeRows
     .filter((s) => !scope || scope.indexOf(String(s.id)) >= 0)
@@ -47,11 +48,13 @@ route('GET', '/api/bootstrap', async (c) => {
   return sendJSON(c.res, 200, {
     user: auth.safeUser(c.user, c.tenant),
     tenant: { id: c.tenant.id, name: c.tenant.name },
-    brand: { name: '小满AI', product: '电商客服工作台', version: '2.0' },
-    stores, conversations, tickets, knowledge, quickReplies,
-    dashboard: dash,
+    brand: { name: '小满AI', product: '电商客服工作台', version: require('../package.json').version },
+    stores, conversations, tickets, knowledge: can('knowledge') ? knowledge : [], quickReplies: can('inbox') ? quickReplies : [],
+    dashboard: can('dashboard') && !scope && process.env.NODE_ENV !== 'production' ? dash : null,
     ai: llm.publicAi(cfg),
-    team: agents.map((a) => ({ id: a.id, name: a.name, role: a.role })),
+    team: (!can('inbox') ? [] : agents).map((a) => ({ id: a.id, name: a.name, role: a.role,
+      eligibleStores: storeRows.filter(s => (!scope || scope.includes(s.id)) && require('../lib/service').eligible(a,s)).map(s => s.id) })),
+    feedSince: c.startedAt, production: process.env.NODE_ENV === 'production',
   });
 });
 
@@ -70,10 +73,18 @@ route('GET', '/api/img', async (c) => {
         Referer: u.origin + '/',
         Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
       },
-      signal: AbortSignal.timeout(9000),
+      redirect: 'error', signal: AbortSignal.timeout(9000),
     });
     if (!r.ok) return sendJSON(c.res, 502, { error: '图片源返回 ' + r.status });
-    const buf = Buffer.from(await r.arrayBuffer());
+    if (!/^image\/(png|jpeg|gif|webp|avif)(;|$)/i.test(r.headers.get('content-type') || '')) return sendJSON(c.res,415,{error:'不是受支持的图片'});
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of r.body) {
+      total += chunk.length;
+      if (total > 8388608) return sendJSON(c.res,413,{error:'图片过大'});
+      chunks.push(chunk);
+    }
+    const buf = Buffer.concat(chunks);
     if (!buf.length) return sendJSON(c.res, 502, { error: '图片为空' });
     if (buf.length > 8 * 1024 * 1024) return sendJSON(c.res, 413, { error: '图片过大' });
     c.res.writeHead(200, {

@@ -37,7 +37,7 @@
     <input id="onlyUnread" type="checkbox" checked /> 只抓「未读」买家会话（防平台通知/自回复循环）
   </label>
   <label class="switch-row">
-    <input id="autoHarvest" type="checkbox" checked /> 停在「聊天记录查询」页时自动导入完整对话
+    <input id="autoHarvest" type="checkbox" /> 停在「聊天记录查询」页时自动导入完整对话
   </label>
 
   <div class="row">
@@ -68,8 +68,7 @@
 
   <div id="harvestStatus" class="status ok" style="display:none"></div>
 
-  <div id="status" class="status warn">http://127.0.0.1:8787/api/hooks/inbox/ik_your_webhook_token
-</div>
+  <div id="status" class="status warn">请先粘贴店铺 Webhook 地址并保存。</div>
 
   <details>
     <summary>高级：自定义抓取选择器（抓不准时再填）</summary>
@@ -94,7 +93,7 @@
       1. 在工作台「店铺管理 → 接入详情 → 消息接收」复制 Webhook 地址，粘贴到上面。<br />
       2. 用本浏览器登录店铺后台（如拼多多 mms.pinduoduo.com、千牛 qn.taobao.com）。<br />
       3. 客户发消息后，本扩展会自动推送到工作台，AI 自动回复，客服可接手。<br />
-      4. 本扩展只在你打开的商家后台页面读取聊天列表并发送到本机 127.0.0.1，不上传任何数据到外部服务器。
+      4. 消息发送到你保存的工作台地址。请核对店铺和域名，同一浏览器配置仅绑定一家店。
     </div>
   </details>
 

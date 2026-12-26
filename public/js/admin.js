@@ -124,7 +124,7 @@ createApp({
       if (m.mode === 'create') {
         if (f.name.trim().length < 2) return this.toast('姓名至少 2 个字', 'warn');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email)) return this.toast('邮箱格式不正确', 'warn');
-        if (f.password.length < 6) return this.toast('初始密码至少 6 位', 'warn');
+        if (f.password.trim().length < 12 || f.password.length > 256) return this.toast('初始密码需为 12 至 256 位', 'warn');
       }
       this.saving = true;
       try {

@@ -1635,3 +1635,18 @@
 .diag-item .dt { font-weight: 700; color: var(--text); }
 .diag-item .dd { color: var(--muted); }
 .diag-item .df { color: var(--brand); }
+
+.xm-service-row { display:flex; align-items:center; flex-wrap:wrap; flex-shrink:0; gap:10px; padding:8px 16px; background:#fff; border-bottom:1px solid #edf0f5; font-size:12px; color:#53657a; }
+.xm-assignee { max-width:150px; padding:4px 8px; border-radius:6px; color:#1c4a80; border:1px solid #dbe5f1; background:white; }
+.xm-deadline { font-size:12px; color:#326a62; font-weight:600; }
+.xm-deadline.late { color:#c23a26; }
+.xm-sla-fields { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin:16px 0; color:#465671; font-size:12px; }
+.xm-sla-fields input { margin-top:8px; }
+.xm-doc-list { max-height:165px; overflow:auto; }
+.xm-doc-list button { display:block; text-align:left; max-width:100%; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; margin:6px 0; }
+
+.xm-chat-img { display:block; border:0; padding:0; background:none; cursor:zoom-in; }
+.xm-chat-img img { display:block; width:min(210px,45vw); max-height:260px; object-fit:contain; border-radius:8px; }
+.xm-recalled { opacity:.86; font-size:12px; }
+.msg-time .link-btn { font-size:12px; margin-left:5px; }
+.composer-toolbar { flex-wrap:wrap; }

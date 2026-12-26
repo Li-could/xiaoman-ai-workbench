@@ -80,17 +80,3 @@ route('DELETE', '/api/quick-replies/:id', async (c) => {
   audit(c.tenant.id, c.user, '删除快捷短语', row.text.slice(0, 40), c.ip);
   return sendJSON(c.res, 200, { ok: true });
 });
-
-route('POST', '/api/quick-replies', async (c) => {
-  const text = String(c.body.text || '').trim();
-  if (!text) return sendJSON(c.res, 400, { error: '内容为空' });
-  const id = uid('qr');
-  const max = get('SELECT COALESCE(MAX(sort),0) AS m FROM quick_replies WHERE tenant_id = ?', c.tenant.id);
-  run('INSERT INTO quick_replies (id,tenant_id,text,sort) VALUES (?,?,?,?)', id, c.tenant.id, text, (max.m || 0) + 1);
-  return sendJSON(c.res, 200, { ok: true, id });
-});
-
-route('DELETE', '/api/quick-replies/:id', async (c) => {
-  run('DELETE FROM quick_replies WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
-  return sendJSON(c.res, 200, { ok: true });
-});

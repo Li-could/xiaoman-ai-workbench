@@ -9,20 +9,35 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - run: npm audit --omit=dev --audit-level=high
       - name: 语法检查
         run: |
-          for f in server.js cluster.js ecosystem.config.js lib/*.js routes/*.js tools/*.js test/*.js; do
+          for f in server.js cluster.js ecosystem.config.js lib/*.js lib/connectors/*.js public/js/*.js extension/*.js routes/*.js tools/*.js test/*.js; do
             node --check "$f" || exit 1
           done
       - name: 单元测试（SQLite 临时库）
-        run: node --test test/
+        run: npm test
+      - name: Redis 会话与限流回归
+        run: node --test test/service.test.js
+        env:
+          XM_TEST_REDIS_PORT: '6379'
+      - run: npm run test:e2e
+      - run: python3 tools/package-release.py
       - name: 敏感串扫描
         run: |
           ! grep -rInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,})' \

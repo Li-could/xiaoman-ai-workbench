@@ -1,87 +1,75 @@
 'use strict';
-/**
- * 一次性迁移：SQLite（data/xiaoman.db） -> MySQL
- *
- * 用途：项目早期用 SQLite 存过数据，切到 MySQL 后把老数据带过去。
- * 幂等：使用 INSERT IGNORE，重复执行不会产生重复行。
- *
- * 用法：
- *   node tools/migrate-sqlite-to-mysql.js
- */
-const path = require('path');
-const fs = require('fs');
-
-const ROOT = path.join(__dirname, '..');
-const DB_FILE = process.env.DB_FILE || path.join(ROOT, 'data', 'xiaoman.db');
-
-if (!fs.existsSync(DB_FILE)) {
-  console.log('[跳过] 没有找到 SQLite 文件：' + DB_FILE);
-  process.exit(0);
-}
-
+// 仅离线使用。源库只读，新目标先在隔离环境验收，迁移失败可核对数据后重跑。
+const path = require('node:path');
+const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
-const dbm = require('../lib/db');
+require('../lib/env').loadEnv();
+const source = process.env.DB_FILE || path.join(process.env.XM_DATA_DIR || path.join(__dirname,'..','data'),'xiaoman.db');
+if (!fs.existsSync(source)) throw Error('未找到 SQLite 源文件，请核对 DB_FILE');
+if ((process.env.DB_DRIVER || 'mysql').toLowerCase()!=='mysql') throw Error('迁移目标必须是 MySQL');
+process.env.DB_STRICT='1';
+const sqlite = new DatabaseSync(source,{readOnly:true});
+const db = require('../lib/db');
+const q = name => '`' + name.replace(/`/g,'``') + '`';
+let inserted=0, skipped=0;
 
-if (dbm.driver !== 'mysql') {
-  console.error('[中止] 当前驱动不是 MySQL（' + dbm.driver + '），无法迁移');
-  process.exit(1);
+// 重新登录。旧重置链接、旧平台待发送任务不能在新环境继续生效。
+function migrateRow(table,row) {
+  if (table==='conversations') {
+    // 与启动时的历史字段回填保持一致，否则第二次核对会误报冲突。
+    if (!row.created_at) row.created_at=row.updated_at;
+    if (!row.transferred_at) row.transferred_at=row.status==='human' ? row.updated_at : '';
+  }
+  if (table==='users') {
+    if ('reset_hash' in row) row.reset_hash=null;
+    if ('reset_until' in row) row.reset_until=null;
+  }
+  if (table==='messages' && ['pending','sending'].includes(row.delivery)) row.delivery='failed';
+  if (table==='bridge_outbox' && ['pending','sending'].includes(row.status)) row.status='failed';
+  return row;
 }
 
-const sqlite = new DatabaseSync(DB_FILE);
-
-// 按外键/引用顺序迁移
-const TABLES = [
-  'tenants', 'users', 'sessions', 'stores', 'conversations', 'messages',
-  'tickets', 'ticket_events', 'knowledge', 'quick_replies', 'settings',
-  'audit_logs', 'conv_ai_logs', 'qc_reviews', 'notifications', 'materials',
-  'alerts', 'agent_flows',
-];
-
-const q = (name) => '`' + name + '`';
-
-let total = 0;
-for (const table of TABLES) {
-  let rows = [];
-  try {
-    rows = sqlite.prepare(`SELECT * FROM ${table}`).all();
-  } catch (e) {
-    console.log(`[跳过] ${table}：源表不存在`);
-    continue;
+function migrate(table) {
+  if (['sessions','login_challenges','sms_limits'].includes(table)) return;
+  const schema = sqlite.prepare('PRAGMA table_info('+q(table)+')').all();
+  if (!schema.length) return;
+  const statement = sqlite.prepare('SELECT * FROM '+q(table));
+  const cols = schema.map(c=>c.name);
+  if (table==='conversations') {
+    for (const name of ['created_at','transferred_at']) if (!cols.includes(name)) cols.push(name);
   }
-  if (!rows.length) {
-    console.log(`[空]   ${table}`);
-    continue;
-  }
-
-  const cols = Object.keys(rows[0]);
-  const placeholders = cols.map(() => '?').join(',');
-  const sql =
-    `INSERT IGNORE INTO ${table} (${cols.map(q).join(',')}) VALUES (${placeholders})`;
-
-  let ok = 0;
-  for (const r of rows) {
+  const names = cols.map(q).join(',');
+  const keys = schema.filter(c=>c.pk).map(c=>c.name);
+  const sql = 'INSERT INTO '+q(table)+' ('+names+') VALUES ('+cols.map(()=>'?').join(',')+')';
+  let position=0;
+  for (const raw of statement.iterate()) {
+    position++;
+    const row = migrateRow(table,raw);
     try {
-      dbm.run(sql, ...cols.map((c) => (r[c] === undefined ? null : r[c])));
-      ok += 1;
-    } catch (e) {
-      console.error(`[失败] ${table}: ${e.message.slice(0, 160)}`);
-      break;
+      const result=db.run(sql,...cols.map(k=>row[k]));
+      inserted+=result.changes;
+    } catch (err) {
+      if (err.code==='ER_DUP_ENTRY' && keys.length) {
+        const where = keys.map(k=>q(k)+'=?').join(' AND ');
+        const stored = db.get('SELECT '+names+' FROM '+q(table)+' WHERE '+where,...keys.map(k=>row[k]));
+        if (stored && cols.every(k=>stored[k]===row[k])) { skipped++; continue; }
+        if (stored) console.error('不一致的列',cols.filter(k=>stored[k]!==row[k]).join(','));
+      }
+      throw Error('表 '+table+' 的第 '+position+' 行写入失败，已停止迁移。请核对数据或主键冲突。错误类型 '+(err.code||err.name));
     }
   }
-  total += ok;
-  console.log(`[迁移] ${table.padEnd(16)} ${ok}/${rows.length}`);
+  if (position) console.log(table+'  '+position+' 行已核对');
 }
 
-console.log('');
-console.log(`完成：共写入 ${total} 行到 ${dbm.label}`);
-
-// 校验
-for (const table of TABLES) {
-  try {
-    const n = dbm.get(`SELECT COUNT(*) AS n FROM ${table}`).n;
-    process.stdout.write(`${table}=${n}  `);
-  } catch (e) { /* ignore */ }
+try {
+  if (!sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").get()) {
+    throw Error('文件不是小满业务库');
+  }
+  sqlite.exec('BEGIN');
+  for (const table of db.tables) migrate(table);
+  sqlite.exec('COMMIT');
+  console.log('完成，新增 '+inserted+' 行，跳过 '+skipped+' 行相同数据。请重新登录并核对消息队列。');
+} finally {
+  sqlite.close();
+  db.close();
 }
-console.log('');
-try { sqlite.close(); } catch (e) { /* ignore */ }
-process.exit(0);

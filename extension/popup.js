@@ -8,8 +8,17 @@
     st.textContent = text;
   }
 
+  function validHook(value) {
+    try {
+      const u = new URL(value);
+      return !u.username && !u.password && !u.search && !u.hash &&
+        (u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1','localhost'].includes(u.hostname))) &&
+        /^\/api\/hooks\/inbox\/ik_[0-9a-f]{32}$/.test(u.pathname);
+    } catch { return false; }
+  }
+
   function load() {
-    chrome.storage.sync.get({ hookUrl: '', enabled: true, selectors: null, onlyUnread: true, autoHarvest: true }, function (v) {
+    chrome.storage.local.get({ hookUrl: '', enabled: true, selectors: null, onlyUnread: true, autoHarvest: false }, function (v) {
       document.getElementById('hookUrl').value = v.hookUrl || '';
       document.getElementById('enabled').checked = v.enabled !== false;
       document.getElementById('onlyUnread').checked = v.onlyUnread !== false;
@@ -35,7 +44,7 @@
       send: document.getElementById('selSend').value.trim(),
     };
     if (!sel.list && !sel.item && !sel.name && !sel.text && !sel.input && !sel.send) sel = null;
-    chrome.storage.sync.set({
+    chrome.storage.local.set({
       hookUrl: document.getElementById('hookUrl').value.trim(),
       enabled: document.getElementById('enabled').checked,
       onlyUnread: document.getElementById('onlyUnread').checked,
@@ -48,7 +57,7 @@
 
   document.getElementById('save').addEventListener('click', function () {
     var url = document.getElementById('hookUrl').value.trim();
-    if (!/^http:\/\/127\.0\.0\.1:\d+\/api\/hooks\/inbox\//.test(url) && !/^https?:\/\//.test(url)) {
+    if (!validHook(url)) {
       show('err', 'Webhook 地址格式不对，请从工作台复制完整地址');
       return;
     }
@@ -57,11 +66,12 @@
 
   document.getElementById('test').addEventListener('click', function () {
     var url = document.getElementById('hookUrl').value.trim();
-    if (!url) { show('err', '请先填 Webhook 地址'); return; }
+    if (!validHook(url)) { show('err', '请填写完整的 HTTPS 或本机 Webhook 地址'); return; }
     var beat = url.replace(/\/api\/hooks\/inbox\/[^/?]+/, '') + '/api/bridge/beat';
     var token = (url.match(/\/api\/hooks\/inbox\/([^/?]+)/) || [])[1] || '';
     show('warn', '正在连接工作台…');
     fetch(beat, {
+      credentials:'omit', redirect:'error', signal:AbortSignal.timeout(8000),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: token, platform: 'test' }),

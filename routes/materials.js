@@ -26,45 +26,25 @@ route('POST', '/api/materials', async (c) => {
   let type = String((c.body.type || 'image').toString());
 
   const file = (c.files && c.files[0]) || null;
-  if (file) {
-    /* 有真实文件：按文件类型推断素材类型，落盘到 public/uploads/ */
-    const ft = file.contentType || '';
-    const fn = file.filename || '';
-    type = ft.startsWith('image/') ? 'image'
-      : ft.startsWith('video/') ? 'video'
-      : ft.startsWith('audio/') ? 'video'
-      : (ft === 'application/pdf' || /\.(docx?|xlsx?|pptx?|pdf|txt|csv)$/i.test(fn)) ? 'doc'
-      : 'doc';
-    try {
-      const ext = (fn.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6) || 'bin';
-      const dir = path.join(PUBLIC_DIR, 'uploads');
-      fs.mkdirSync(dir, { recursive: true });
-      const fname = uid('up') + '.' + ext;
-      fs.writeFileSync(path.join(dir, fname), file.data);
-      content = '/uploads/' + fname;
-      const len = file.data.length;
-      size = len < 1024 ? len + ' B' : len < 1048576 ? (len / 1024).toFixed(1) + ' KB' : (len / 1048576).toFixed(2) + ' MB';
-    } catch (e) {
-      return sendJSON(c.res, 500, { error: '文件写入失败：' + e.message });
-    }
-  } else if (c.body.fileData) {
-    /* 兼容旧 JSON base64 方式（小文件） */
-    try {
-      const dataUrl = String(c.body.fileData);
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-      const buf = Buffer.from(base64, 'base64');
-      const ext = (String(c.body.fileName || name).split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6) || 'bin';
-      const dir = path.join(PUBLIC_DIR, 'uploads');
-      fs.mkdirSync(dir, { recursive: true });
-      const fname = uid('up') + '.' + ext;
-      fs.writeFileSync(path.join(dir, fname), buf);
-      content = '/uploads/' + fname;
-      size = buf.length < 1024 ? buf.length + ' B' : buf.length < 1048576 ? (buf.length / 1024).toFixed(1) + ' KB' : (buf.length / 1048576).toFixed(2) + ' MB';
-    } catch (e) {
-      return sendJSON(c.res, 500, { error: '文件写入失败：' + e.message });
-    }
+  if (file || c.body.fileData) {
+    const filename = file ? file.filename : String(c.body.fileName || name);
+    const ext = path.extname(filename).toLowerCase();
+    const images = ['.jpg','.jpeg','.png','.webp','.gif'];
+    const videos = ['.mp4','.webm','.mov'];
+    const docs = ['.doc','.docx','.pdf','.csv','.txt','.xlsx','.xls','.ppt','.pptx','.md'];
+    if (![...images,...videos,...docs].includes(ext)) return sendJSON(c.res,415,{error:'不支持该文件格式'});
+    type = images.includes(ext) ? 'image' : videos.includes(ext) ? 'video' : 'doc';
+    const data = file ? file.data : Buffer.from(String(c.body.fileData).split(',').pop(),'base64');
+    if (!data.length) return sendJSON(c.res,400,{error:'附件不能为空'});
+    const dir = path.join(dbm.DATA_DIR,'materials');
+    fs.mkdirSync(dir,{recursive:true});
+    const fname = uid('up') + ext;
+    fs.writeFileSync(path.join(dir,fname),data,{mode:0o600, flag:'wx'});
+    content = '/api/materials/file/' + fname;
+    size = (data.length/1024).toFixed(1) + ' KB';
   } else if (type === 'text') {
     content = String(c.body.content || '');
+    if (/^\s*(?:\/|[a-z]+:)/i.test(content)) return sendJSON(c.res,400,{error:'请上传文件或填写纯文本'});
   }
 
   /* 封面图：视频素材没有可播放文件时用它做缩略图（用户可显式传入，或按名称自动匹配商品图） */
@@ -102,6 +82,10 @@ route('GET', '/api/materials/:id/preview', async (c) => {
   if (rel && !rel.startsWith('/uploads/') && !rel.startsWith('/')) {
     c.res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     c.res.end(previewHtml(esc(row.name), esc(rel)));
+    return;
+  }
+  if (rel.startsWith('/api/materials/file/')) {
+    resFile(c,rel.split('/').pop());
     return;
   }
   if (!rel.startsWith('/uploads/')) return sendJSON(c.res, 404, { error: '该素材没有可预览的文件' });
@@ -143,4 +127,15 @@ route('GET', '/api/materials/:id/preview', async (c) => {
   const mime = MIME[ext] || 'application/octet-stream';
   c.res.writeHead(200, { 'Content-Type': mime, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.name)}` });
   fs.createReadStream(filePath).pipe(c.res);
+});
+
+function resFile(c,name) {
+  if (!/^up_[a-z0-9]+\.[a-z0-9]+$/.test(name)) return sendJSON(c.res,404,{error:'文件不存在'});
+  c.res.setHeader('Content-Security-Policy',"sandbox; default-src 'none'");
+  serveFile(c.res,path.join(dbm.DATA_DIR,'materials',name),c.req,true);
+}
+route('GET','/api/materials/file/:name', c => {
+  const rel = '/api/materials/file/' + c.params.name;
+  if (!get('SELECT id FROM materials WHERE tenant_id=? AND content=?',c.tenant.id,rel)) return sendJSON(c.res,404,{error:'文件不存在'});
+  return resFile(c,c.params.name);
 });

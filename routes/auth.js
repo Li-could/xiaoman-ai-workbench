@@ -7,6 +7,7 @@ const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SY
 
 route('POST', '/api/auth/register', async (c) => {
   const ip = c.ip;
+  if (process.env.NODE_ENV === 'production') return sendJSON(c.res, 403, { error: '请联系工作空间管理员开通账号' });
   if (rateLimited('reg:' + ip, 20)) return sendJSON(c.res, 429, { error: '操作过于频繁，请稍后再试' });
 
   const name = String(c.body.name || '').trim();
@@ -24,7 +25,7 @@ route('POST', '/api/auth/register', async (c) => {
   /* 新注册账号统一挂到主管理员（首个 admin）所在工作空间下，作为子账号：
      角色 agent、0 点数、默认只读（0 操作权限），需管理员在「子账号管理」里给权限后才能操作 */
   const anchor = get(
-    `SELECT * FROM users WHERE role = 'admin' AND status = 'active' ORDER BY created_at ASC, id ASC LIMIT 1`
+    `SELECT * FROM users WHERE email = 'admin@xiaoman.ai' AND role = 'admin' AND status = 'active' ORDER BY created_at ASC, id ASC LIMIT 1`
   );
   const userId = uid('us');
   let tenantId;
@@ -47,7 +48,7 @@ route('POST', '/api/auth/register', async (c) => {
     );
   }
 
-  const { token } = auth.createSession(userId);
+  const { token } = await auth.createSession(userId);
   c.res.setHeader('Set-Cookie', auth.cookieHeader(token, auth.SESSION_DAYS * 86400));
   audit(tenantId, { id: userId, name }, '注册账号', email, ip);
   const tenant = get('SELECT * FROM tenants WHERE id = ?', tenantId);
@@ -56,7 +57,7 @@ route('POST', '/api/auth/register', async (c) => {
 
 route('POST', '/api/auth/login', async (c) => {
   const ip = c.ip;
-  if (rateLimited('login:' + ip, 20)) return sendJSON(c.res, 429, { error: '尝试过于频繁，请 1 分钟后再试' });
+  if (await require('../lib/shared-session').limited('login:' + ip, 20)) return sendJSON(c.res, 429, { error: '尝试过于频繁，请 1 分钟后再试' });
 
   const email = String(c.body.email || '').trim().toLowerCase();
   const password = String(c.body.password || '');
@@ -69,7 +70,7 @@ route('POST', '/api/auth/login', async (c) => {
   if (user.status !== 'active') return sendJSON(c.res, 403, { error: '账号已被禁用，请联系管理员' });
 
   run('UPDATE users SET last_login_at = ? WHERE id = ?', nowISO(), user.id);
-  const { token } = auth.createSession(user.id);
+  const { token } = await auth.createSession(user.id,user.session_version);
   c.res.setHeader('Set-Cookie', auth.cookieHeader(token, auth.SESSION_DAYS * 86400));
   const tenant = get('SELECT * FROM tenants WHERE id = ?', user.tenant_id);
   audit(user.tenant_id, user, '登录', email, ip);
@@ -77,7 +78,7 @@ route('POST', '/api/auth/login', async (c) => {
 }, { auth: 'none' });
 
 route('POST', '/api/auth/logout', async (c) => {
-  auth.destroySession(c.token);
+  await auth.destroySession(c.token);
   c.res.setHeader('Set-Cookie', auth.cookieHeader('', 0));
   return sendJSON(c.res, 200, { ok: true });
 }, { auth: 'none' });
@@ -89,10 +90,40 @@ route('GET', '/api/auth/me', async (c) => {
 route('POST', '/api/auth/password', async (c) => {
   const oldPw = String(c.body.oldPassword || '');
   const newPw = String(c.body.newPassword || '');
-  if (newPw.length < 6) return sendJSON(c.res, 400, { error: '新密码至少 6 位' });
+  if (!auth.validNewPassword(newPw)) return sendJSON(c.res, 400, { error: '新密码需为 12 至 256 位' });
   const row = get('SELECT * FROM users WHERE id = ?', c.user.id);
   if (!auth.verifyPassword(oldPw, row.password)) return sendJSON(c.res, 400, { error: '原密码不正确' });
-  run('UPDATE users SET password = ? WHERE id = ?', auth.hashPassword(newPw), c.user.id);
+  const saved = auth.revokeSessions(c.user.id, [['UPDATE users SET password = ? WHERE id = ?', auth.hashPassword(newPw), c.user.id]],
+    ["SELECT id FROM users WHERE id=? AND status='active' AND session_version=?",c.user.id,row.session_version]);
+  if (!saved) return sendJSON(c.res,409,{error:'账号状态已改变，请重新登录'});
+  const { token } = await auth.createSession(c.user.id,row.session_version+1);
+  c.res.setHeader('Set-Cookie',auth.cookieHeader(token,auth.SESSION_DAYS * 86400));
   audit(c.tenant.id, c.user, '修改密码', c.user.email, c.ip);
   return sendJSON(c.res, 200, { ok: true });
 });
+
+const recovery = require('../lib/recovery');
+const { limited } = require('../lib/shared-session');
+
+route('GET','/api/auth/recovery',c => sendJSON(c.res,200,{enabled:recovery.enabled()}),{auth:'none'});
+
+route('POST','/api/auth/forgot',async c => {
+  if (!recovery.enabled()) return sendJSON(c.res,503,{error:'邮件服务未启用，请联系工作空间管理员重置密码'});
+  const email = String(c.body.email || '').trim().toLowerCase();
+  if (email.length>190 || !auth.validEmail(email)) return sendJSON(c.res,400,{error:'请输入有效邮箱'});
+  if (await limited('forgot:'+c.ip,5)) return sendJSON(c.res,429,{error:'操作频繁，请稍后再试'});
+  const allowed = !await limited('forgot-mail:'+recovery.digest(email),2);
+  sendJSON(c.res,202,{ok:true});
+  // 有无账号使用相同的响应，异步交付邮件，避免将账户状态或 SMTP 错误传给访客。
+  if (allowed) setImmediate(()=>recovery.issue(email,c.ip).catch(()=>console.error('[SMTP] 找回密码请求处理失败')));
+},{auth:'none'});
+
+route('POST','/api/auth/reset',async c => {
+  if (!recovery.enabled()) return sendJSON(c.res,503,{error:'邮件服务未启用，请联系管理员'});
+  if (await limited('reset:'+c.ip,10)) return sendJSON(c.res,429,{error:'操作频繁，请稍后再试'});
+  if (!auth.validNewPassword(c.body.password)) return sendJSON(c.res,400,{error:'新密码需为 12 至 256 位'});
+  const ok = recovery.reset(String(c.body.token || ''),c.body.password,c.ip);
+  if (!ok) return sendJSON(c.res,400,{error:'链接无效或已过期，请重新申请'});
+  c.res.setHeader('Set-Cookie',auth.cookieHeader('',0));
+  sendJSON(c.res,200,{ok:true});
+},{auth:'none'});

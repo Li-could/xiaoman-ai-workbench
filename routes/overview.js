@@ -10,8 +10,8 @@ route('GET', '/api/overview', async (c) => {
   const scope = scopedStoreIds(c.user); /* 子账号：只统计被授权的店铺 */
   const swConv = scopeWhere(scope, 'cv.store_id');
   const sw = scopeWhere(scope, 'store_id');
-  const dash = getSetting(t, 'dashboard', null);
-  const quota = getSetting(t, 'quota', { total: 5000, used: 0 });
+  const dash = !scope && process.env.NODE_ENV !== 'production' ? getSetting(t, 'dashboard', null) : null;
+  const {total,used,remain} = require('../lib/billing').statement(t);
   const stores = all('SELECT * FROM stores WHERE tenant_id = ? ORDER BY sort ASC, rowid ASC', t)
     .filter((s) => !scope || scope.indexOf(String(s.id)) >= 0)
     .map((s) => {
@@ -75,8 +75,8 @@ route('GET', '/api/overview', async (c) => {
     const n = get(
       `SELECT COUNT(*) AS n FROM messages m
          JOIN conversations cv ON cv.id = m.conv_id
-        WHERE cv.tenant_id = ?${swConv.sql} AND m.time LIKE ?`,
-      t, ...swConv.params, hh + ':%'
+        WHERE cv.tenant_id = ?${swConv.sql} AND m.created_at >= ? AND m.time LIKE ?`,
+      t, ...swConv.params, todayISO, hh + ':%'
     ).n;
     trendLabels.push(hh + ':00');
     trendValues.push(Number(n));
@@ -89,21 +89,21 @@ route('GET', '/api/overview', async (c) => {
     .sort((a, b) => b.count - a.count)
     .slice(0, 6);
 
-  const qcAvg = get('SELECT ROUND(AVG(score)) AS v FROM qc_reviews WHERE tenant_id = ?', t);
+  const qcAvg = get('SELECT ROUND(AVG(score)) AS v FROM qc_reviews WHERE tenant_id = ?' + sw.sql, t, ...sw.params);
   const accuracy = qcAvg && qcAvg.v !== null && qcAvg.v !== undefined ? Number(qcAvg.v) : 0;
 
   /* 智能词库：账号级知识 / 店铺级知识（非商品）/ 商品级知识 */
   const lexAccount = get('SELECT COUNT(*) AS n FROM knowledge WHERE tenant_id = ?', t).n;
   const lexStore = get(
-    "SELECT COUNT(*) AS n FROM store_knowledge WHERE tenant_id = ? AND type <> 'product'", t
+    "SELECT COUNT(*) AS n FROM store_knowledge WHERE tenant_id = ? AND type <> 'product'" + sw.sql, t, ...sw.params
   ).n;
   const lexProduct = get(
-    "SELECT COUNT(*) AS n FROM store_knowledge WHERE tenant_id = ? AND type = 'product'", t
+    "SELECT COUNT(*) AS n FROM store_knowledge WHERE tenant_id = ? AND type = 'product'" + sw.sql, t, ...sw.params
   ).n;
 
   return sendJSON(c.res, 200, {
     stores,
-    quota: { ...quota, remain: Math.max(0, quota.total - quota.used) },
+    quota: { total, used, remain },
     stats: {
       stores_online: onlineStores,
       stores_total: totalStores,
@@ -126,9 +126,9 @@ route('GET', '/api/overview', async (c) => {
       },
     },
     kpis: (dash && dash.kpis) || [],
-    pendingAlerts: get('SELECT COUNT(*) AS n FROM alerts WHERE tenant_id = ? AND handled = 0', t).n,
-    pendingQc: get("SELECT COUNT(*) AS n FROM qc_reviews WHERE tenant_id = ? AND status = 'pending'", t).n,
+    pendingAlerts: get('SELECT COUNT(*) AS n FROM alerts WHERE tenant_id = ? AND handled = 0' + sw.sql, t, ...sw.params).n,
+    pendingQc: get("SELECT COUNT(*) AS n FROM qc_reviews WHERE tenant_id = ? AND status = 'pending'" + sw.sql, t, ...sw.params).n,
     pendingTickets: get(`SELECT COUNT(*) AS n FROM tickets WHERE tenant_id = ?${sw.sql} AND status = 'pending'`, t, ...sw.params).n,
-    unreadNotices: get('SELECT COUNT(*) AS n FROM notifications WHERE tenant_id = ? AND read = 0', t).n,
+    unreadNotices: get('SELECT COUNT(*) AS n FROM notifications WHERE tenant_id = ? AND read = 0' + sw.sql, t, ...sw.params).n,
   });
 });

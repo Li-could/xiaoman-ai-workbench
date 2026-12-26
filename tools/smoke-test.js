@@ -1,9 +1,13 @@
 'use strict';
 /**
  * 全链路回归测试（Node 内置 fetch，不依赖任何测试框架）
- *   node tools/smoke-test.js [baseUrl]
+ *   npm run test:e2e
  */
-const BASE = process.argv[2] || 'http://127.0.0.1:8787';
+// 仅由隔离启动器调用，禁止误写正在接待顾客的工作台。
+if (!process.env.XM_TEST_BASE || !/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.XM_TEST_BASE)) {
+  throw new Error('请使用 npm run test:e2e 启动临时工作台');
+}
+const BASE = process.env.XM_TEST_BASE;
 
 let pass = 0;
 let fail = 0;
@@ -59,7 +63,7 @@ async function req(j, method, path, body) {
   r = await req(jar(), 'POST', '/api/auth/login', { email: 'admin@xiaoman.ai', password: 'wrong-pass' });
   ok('错误密码被拒绝', r.status === 401 || r.status === 400, String(r.status));
 
-  console.log('\n== 3. 核心数据读取（MySQL） ==');
+  console.log('\n== 3. 核心数据读取（隔离测试库） ==');
   r = await req(admin, 'GET', '/api/bootstrap');
   const B = r.json || {};
   ok('bootstrap 返回', r.status === 200 && !!B.user);
@@ -280,30 +284,4 @@ async function req(j, method, path, body) {
   console.log(`通过 ${pass} 项，失败 ${fail} 项`);
   if (fail) { console.log('失败项：' + fails.join('、')); process.exitCode = 1; }
 
-  /* 清理测试过程中产生的数据，保持库干净。
-     安全原则：只删「本次测试自己创建的对象」（注册的用户及其会话/审计痕迹）。
-     绝不做整租户清理——注册会挂到既有工作空间（最早 admin 所在租户），
-     整租户清理会误删真实数据（教训：曾误删演示主租户 278 行、旧租户 131 行）。 */
-  try {
-    const dbm = require('../lib/db');
-    let cleaned = 0;
-    if (guestUserId) {
-      dbm.run('DELETE FROM sessions WHERE user_id = ?', guestUserId);
-      cleaned = dbm.run('DELETE FROM users WHERE id = ?', guestUserId).changes || 0;
-      dbm.run("DELETE FROM audit_logs WHERE action IN ('注册账号','新成员注册') AND target LIKE ?", '%' + email + '%');
-      if (cleaned) console.log('已清理测试用户 ' + email);
-    }
-    dbm.run("DELETE FROM messages WHERE text LIKE 'DB-VERIFY-%'");
-    resyncConvSummary(dbm);
-  } catch (e) {
-    console.log('测试数据清理跳过：' + String(e.message).slice(0, 80));
-  }
 })();
-
-/** 让会话摘要与最后一条消息保持一致 */
-function resyncConvSummary(dbm) {
-  for (const c of dbm.all('SELECT id FROM conversations')) {
-    const m = dbm.get('SELECT text, time FROM messages WHERE conv_id = ? ORDER BY id DESC LIMIT 1', c.id);
-    if (m) dbm.run('UPDATE conversations SET last_msg = ?, last_time = ? WHERE id = ?', m.text, m.time, c.id);
-  }
-}

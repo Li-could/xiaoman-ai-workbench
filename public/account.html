@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>账号中心 · 小满 AI</title>
+  <link rel="stylesheet" href="/font-awesome.min.css" />
+  <link rel="stylesheet" href="/css/account.css" />
+</head>
+<body>
+  <header><div class="bar"><a href="/app"><i class="fa fa-chevron-left"></i> 返回工作台</a>
+    <strong>小满 AI <span>账号中心</span></strong><span id="name"></span></div></header>
+  <main>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="account" hidden>
+      <h1>账号安全</h1>
+      <p id="email"></p>
+      <div class="line"><div><b>邮箱密码</b><small>修改后其他设备需要重新登录</small></div><button id="changePW">修改密码</button></div>
+      <div class="line"><div><b>手机验证码</b><small id="smsHint"></small></div><button id="smsLink" hidden>绑定手机</button></div>
+      <div class="line"><div><b>微信扫码</b><small id="wxHint"></small></div><button id="wxLink" hidden>绑定微信</button></div>
+    </section>
+    <section id="billing" hidden>
+      <div class="title"><h2>AI 用量与账单</h2><a href="/api/billing/statement.csv" download>导出 CSV <i class="fa fa-download"></i></a></div>
+      <p id="workspace"></p>
+      <div class="stats" id="stats"></div>
+      <p id="cost"></p>
+      <div class="meter"><div id="filled"></div></div>
+      <p id="allowance"></p>
+      <details><summary>本月调用明细</summary><div class="scroll">
+        <table><thead><tr><th>功能</th><th>模型</th><th>状态</th><th>次数</th></tr></thead><tbody id="calls"></tbody></table>
+      </div></details>
+      <details><summary>最近 12 个账期</summary><div class="scroll">
+        <table><thead><tr><th>账期</th><th>套餐</th><th>成功次数</th><th>预估费用</th></tr></thead><tbody id="history"></tbody></table>
+      </div></details>
+      <small>按北京时间自然月统计。每次成功的对话模型请求计一次，工具调用和最终回答分别统计。未配置套餐时不计费，预估金额不会自动扣款。</small>
+    </section>
+    <section id="readiness" hidden>
+      <h2>上线检查</h2>
+      <p>以下显示当前配置。真实平台送达、模型质量和备份恢复需要单独验收。</p>
+      <div id="checks"></div>
+    </section>
+  </main>
+  <dialog id="edit">
+    <form id="linkForm">
+      <h2 id="action"></h2><p id="instruction"></p>
+      <label>当前密码<input id="currentPW" type="password" autocomplete="current-password" required /></label>
+      <label id="newGroup" hidden>新密码<input id="newPW" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="12 至 256 位" /></label>
+      <div id="smsGroup" hidden>
+        <label>中国大陆手机号<input id="phone" type="tel" autocomplete="tel-national" maxlength="11" /></label>
+        <label>验证码<span class="verify"><input id="otp" maxlength="6" autocomplete="one-time-code" inputmode="numeric" /><button type="button" id="requestSMS">获取验证码</button></span></label>
+      </div>
+      <p id="feedback" role="status"></p>
+      <div class="actions"><button type="button" id="cancel">取消</button><button id="confirm" class="primary">确定</button></div>
+    </form>
+  </dialog>
+  <script src="/js/identity.js"></script>
+  <script src="/js/account.js"></script>
+</body>
+</html>

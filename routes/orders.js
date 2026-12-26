@@ -7,12 +7,14 @@ const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SY
 
 route('GET', '/api/orders/:no', async (c) => {
   const no = String(c.params.no || '');
-  const conv = get('SELECT * FROM conversations WHERE tenant_id = ? AND order_no = ?', c.tenant.id, no);
+  const sw = scopeWhere(scopedStoreIds(c.user),'store_id');
+  const conv = get('SELECT * FROM conversations WHERE tenant_id = ? AND order_no = ?' + sw.sql, c.tenant.id, no,...sw.params);
   if (!conv) return sendJSON(c.res, 404, { error: '订单不存在（可先在店铺工作区同步数据）' });
-  const shopOrder = get('SELECT * FROM shop_orders WHERE tenant_id = ? AND tid = ?', c.tenant.id, no);
+  const shopOrder = get('SELECT * FROM shop_orders WHERE tenant_id = ? AND tid = ? AND store_id=?', c.tenant.id, no,conv.store_id);
   const store = get('SELECT id,name,platform,short,color FROM stores WHERE id = ?', conv.store_id);
-  const ship = deriveShipping(no);
-  const status = conv.order_status || shopOrder?.status || '待发货';
+  const demo = process.env.NODE_ENV !== 'production' && !conv.channel && !shopOrder;
+  const ship = demo ? deriveShipping(no) : { carrier:'',tracking:'' };
+  const status = shopOrder?.status || conv.order_status || (demo ? '待发货' : '待核实');
   return sendJSON(c.res, 200, {
     order: {
       no,
@@ -27,7 +29,7 @@ route('GET', '/api/orders/:no', async (c) => {
       payTime: shopOrder?.pay_time || '',
       createdAt: conv.created_at || shopOrder?.created || '',
       receiver: shopOrder?.receiver || '',
-      timeline: orderTimeline(status, conv.created_at || shopOrder?.created),
+      timeline: demo ? orderTimeline(status, conv.created_at) : [],
     },
   });
 });

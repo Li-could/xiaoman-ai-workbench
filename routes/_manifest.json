@@ -1,5 +1,8 @@
 [
   "auth",
+  "identity",
+  "billing",
+  "service",
   "misc",
   "conversations",
   "tickets",

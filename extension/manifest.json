@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "小满消息桥",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "在本机浏览器登录店铺后台（拼多多 / 千牛 / 抖店等）后，实时把客户发来的消息推送到小满客服工作台，无需开放平台 API。",
   "permissions": [
     "storage",

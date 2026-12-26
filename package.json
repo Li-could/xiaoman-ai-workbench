@@ -1,6 +1,6 @@
 {
   "name": "xiaoman-ai-workbench",
-  "version": "3.2.0",
+  "version": "3.4.0",
   "private": true,
   "description": "小满AI · 电商客服工作台（全栈）：MySQL 持久化、注册登录、多店铺会话聚合、多租户权限、AI 知识问答(RAG)、SSE 流式对话、Function Calling、售后工单、数据看板、后台管理",
   "main": "server.js",
@@ -8,16 +8,30 @@
     "start": "node cluster.js",
     "dev": "node server.js",
     "start:single": "node server.js",
+    "release:pack": "python tools/package-release.py",
+    "init:admin": "node tools/init-admin.js",
     "db:check": "node tools/db-check.js",
     "db:migrate": "node tools/migrate-sqlite-to-mysql.js",
     "loadtest": "node tools/load-test.js",
-    "test": "node --test test/",
-    "test:e2e": "node tools/smoke-test.js"
+    "test": "node --test --test-timeout=30000 \"test/*.test.js\"",
+    "test:mysql": "python tools/test-mysql.py",
+    "test:release": "python tools/test-release.py",
+    "test:browser": "python tools/test-browser.py",
+    "test:e2e": "node tools/run-smoke.js"
   },
   "dependencies": {
-    "mysql2": "^3.24.6"
+    "mysql2": "^3.27.0",
+    "nodemailer": "^11.3.0",
+    "redis": "^6.4.0",
+    "sharp": "^0.35.6",
+    "tencentcloud-sdk-nodejs-sms": "^4.1.364"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
+  },
+  "overrides": {
+    "tencentcloud-sdk-nodejs-common": {
+      "uuid": "11.1.1"
+    }
   }
 }

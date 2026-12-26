@@ -8,12 +8,12 @@ const { ALLOWED_ORIGINS, CARRIERS, CARRIER_PREFIX, DEFAULT_STORE_CFG, DEFAULT_SY
 /* 负载均衡/容器就绪探针：免鉴权，只暴露运行状态，不泄露业务数据 */
 route('GET', '/api/health', async (c) => {
   let dbOk = true;
-  try { await getAsync('SELECT 1 AS ok'); } catch (e) { dbOk = false; }
+  try { await getAsync('SELECT 1 AS ok'); await require('../lib/shared-session').check(); } catch (e) { dbOk = false; }
   sendJSON(c.res, dbOk ? 200 : 503, {
     ok: dbOk,
     driver: dbm.driver,
     uptime: Math.round(process.uptime()),
-    pid: process.pid,
+    sessionStore: require('../lib/shared-session').enabled ? 'redis' : 'sql',
   });
 }, { auth: 'none' });
 

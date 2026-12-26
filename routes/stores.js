@@ -212,7 +212,7 @@ route('GET', '/api/stores/:id/integration', async (c) => {
   if (!row) {
     /* 无平台 AppKey 时：若浏览器消息桥已绑定（有过心跳），视为「网页桥接」绑定态 */
     const ib = inbox.ensureInbox(s.id);
-    const rec = bridgeState.get(ib.token);
+    const rec = getSetting(s.tenant_id,'beat:' + secret.fingerprint(ib.token),null);
     if (rec && rec.beats > 0) {
       const online = (Date.now() - rec.lastBeat) < 60000;
       return sendJSON(c.res, 200, {
@@ -529,9 +529,9 @@ route('GET', '/api/stores/:id/bridge', async (c) => {
   const s = get('SELECT * FROM stores WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
   if (!s) return sendJSON(c.res, 404, { error: '店铺不存在' });
   const ib = inbox.ensureInbox(s.id);
-  const rec = bridgeState.get(ib.token) || null;
+  const rec = getSetting(s.tenant_id,'beat:' + secret.fingerprint(ib.token),null);
   const now = Date.now();
-  const online = Boolean(rec && (now - rec.lastBeat) < 30000);
+  const online = Boolean(rec && (now - rec.lastBeat) < 65000);
   return sendJSON(c.res, 200, {
     ok: true,
     online,
@@ -599,7 +599,7 @@ route('GET', '/api/stores/:id/settings', async (c) => {
   const s = storeOf(c);
   if (!s) return sendJSON(c.res, 404, { error: '店铺不存在' });
   const saved = getSetting(c.tenant.id, 'storecfg:' + s.id, {});
-  return sendJSON(c.res, 200, { store: s, settings: { ...DEFAULT_STORE_CFG, ...saved } });
+  return sendJSON(c.res, 200, { store: storeWithIntegration(s), settings: { ...DEFAULT_STORE_CFG, ...saved } });
 });
 
 route('PUT', '/api/stores/:id/settings', async (c) => {

@@ -10,12 +10,13 @@ route('POST', '/api/bridge/beat', async (c) => {
   const s = inbox.storeByToken(token);
   if (!s) return sendJSON(c.res, 404, { error: '桥接令牌无效，请在店铺「消息接入」里复制最新地址' });
   const now = Date.now();
-  const prev = bridgeState.get(token) || {};
-  bridgeState.set(token, {
+  const key = 'beat:' + secret.fingerprint(token);
+  const prev = getSetting(s.tenant_id,key,{});
+  setSetting(s.tenant_id,key, {
     storeId: s.id,
     tenantId: s.tenant_id,
     platform: String(c.body.platform || s.platform || '').slice(0, 40),
-    page: String(c.body.page || '').slice(0, 200),
+    page: String(c.body.page || prev.page || '').split(/[?#]/)[0].slice(0, 200),
     ua: String(c.req.headers['user-agent'] || '').slice(0, 200),
     lastBeat: now,
     beats: (prev.beats || 0) + 1,
@@ -28,7 +29,6 @@ route('POST', '/api/bridge/replies', async (c) => {
   const token = String(c.body.token || c.query.get('token') || '').trim();
   const s = inbox.storeByToken(token);
   if (!s) return sendJSON(c.res, 404, { error: '桥接令牌无效' });
-  bridgeOutbox.requeueStale(s.id);
   const rows = bridgeOutbox.pending(s.id, Number(c.body.limit) || 10);
   return sendJSON(c.res, 200, {
     ok: true,

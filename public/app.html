@@ -115,9 +115,9 @@
         <div class="ai-status-card">
           <div class="ai-status-top">
             <span class="dot" :style="{width:'7px',height:'7px',borderRadius:'50%',background: ai.demo ? '#FF7D00' : '#00B42A'}"></span>
-            <span>{{ ai.demo ? '演示模式' : '大模型已连接' }}</span>
+            <span>{{ ai.demo ? (production ? '未配置模型' : '演示模式') : '已配置模型' }}</span>
           </div>
-          <div class="ai-status-sub">{{ ai.demo ? '未配置 API Key，回复由演示引擎生成' : (ai.provider + ' · ' + ai.model) }}</div>
+          <div class="ai-status-sub">{{ ai.demo ? '未配置 API Key，真实咨询由人工接待' : (ai.provider + ' · ' + ai.model) }}</div>
         </div>
         <div class="user-card" @click="userMenu = !userMenu">
           <div class="avatar sm" :style="{background: avatarBg(user.name)}">{{ initial(user.name) }}</div>
@@ -133,6 +133,7 @@
               <div class="um-mail">{{ user.email }}</div>
               <div class="um-tenant"><i class="fa fa-building-o"></i> {{ tenant.name }}</div>
             </div>
+            <a class="user-menu-item" href="/account"><i class="fa fa-shield"></i> {{ user.role==='admin' ? '账号安全与用量' : '账号安全' }}</a>
             <a class="user-menu-item" v-if="user.role === 'admin'" href="/admin"><i class="fa fa-cog"></i> 后台管理</a>
             <a class="user-menu-item" href="/" target="_blank" rel="noopener"><i class="fa fa-external-link"></i> 官网首页</a>
             <div class="user-menu-item danger" @click="logout"><i class="fa fa-sign-out"></i> 退出登录</div>
@@ -152,11 +153,11 @@
         <div class="topbar-actions">
           <button class="mode-badge" v-if="isPermAdmin" :class="ai.demo ? 'demo' : 'live'" @click="go('settings')">
             <span class="dot"></span>
-            <span>{{ ai.demo ? '演示模式 · 去接入' : 'AI 已连接' }}</span>
+            <span>{{ ai.demo ? '配置模型' : '已配置模型' }}</span>
           </button>
           <span v-else class="mode-badge" :class="ai.demo ? 'demo' : 'live'" style="cursor:default">
             <span class="dot"></span>
-            <span>{{ ai.demo ? '演示模式' : 'AI 已连接' }}</span>
+            <span>{{ ai.demo ? '未配置模型' : '已配置模型' }}</span>
           </span>
           <button class="icon-btn" v-if="permOps" title="AI 文案生成" @click="openCopy"><i class="fa fa-magic"></i></button>
           <button class="icon-btn" v-if="isPermAdmin" title="系统设置" @click="openSystem"><i class="fa fa-sliders"></i></button>
@@ -265,12 +266,22 @@
 
             <div class="ai-banner">
               <i class="fa" :class="ai.demo ? 'fa-info-circle' : 'fa-magic'"></i>
-              <span v-if="ai.demo">演示模式：回复由本地演示引擎依据店铺知识生成；接入大模型后即为真实 AI 输出。</span>
-              <span v-else>已连接 {{ ai.model }} · AI 会结合店铺知识与当前订单生成建议。</span>
+              <span v-if="ai.demo">未配置模型，真实咨询由人工接待。</span>
+              <span v-else>已配置 {{ ai.model }} · AI 会结合店铺知识与当前订单生成建议。</span>
               <span class="grow"></span>
               <a class="link-btn" @click="go('settings')">去设置</a>
             </div>
 
+            <div class="xm-service-row">
+              <span><i class="fa fa-user-circle"></i> 接待人</span>
+              <select v-if="isPermAdmin" class="xm-assignee" :key="activeConv.id+activeConv.assigneeId" :value="activeConv.assigneeId" @change="assign(activeConv,$event.target.value); $event.target.value=activeConv.assigneeId" aria-label="分配会话">
+                <option value="">未分配</option>
+                <option v-for="u in team.filter(a=>a.eligibleStores.includes(activeConv.storeId))" :value="u.id" :key="u.id">{{ u.name }}</option>
+              </select>
+              <span v-else>{{ team.find(a=>a.id===activeConv.assigneeId)?.name || '未分配' }}</span>
+              <button v-if="!isPermAdmin && !activeConv.assigneeId && permOps" class="link-btn" @click="assign(activeConv,user.id)">领取会话</button>
+              <button v-if="permOps && canSee('aftersales')" class="link-btn" style="margin-left:auto" @click="newCase={conv:activeConv.id,reason:activeConv.lastMsg || '',priority:'normal'}"><i class="fa fa-plus"></i> 创建工单</button>
+            </div>
             <div class="chat-body" ref="chatBody">
               <div class="day-divider"><span>今天</span></div>
 
@@ -307,11 +318,11 @@
                 </div>
                 <template v-else>
                 <div class="avatar sm" :style="{background: m.role==='customer' ? avatarBg(activeConv.name) : (m.role==='ai' ? 'linear-gradient(135deg,#722ED1,#165DFF)' : '#165DFF')}">
-                  {{ m.role==='customer' ? initial(activeConv.name) : (m.role==='ai' ? 'AI' : '我') }}
+                  {{ m.role==='customer' ? initial(activeConv.name) : (m.role==='ai' ? 'AI' : m.authorId && m.authorId!==user.id ? '客' : '我') }}
                 </div>
                 <div class="msg-stack">
                   <div class="msg-author">
-                    {{ m.role==='customer' ? activeConv.name : (m.role==='ai' ? '小满AI' : '我（人工）') }}
+                    {{ m.role==='customer' ? activeConv.name : (m.role==='ai' ? '小满AI' : m.authorId && m.authorId!==user.id ? '其他客服' : '我（人工）') }}
                   </div>
                   <div class="msg-bubble" :class="m.role">
                     <div class="ai-tag" v-if="m.role==='ai'"><i class="fa fa-magic"></i> AI 回复</div>
@@ -327,6 +338,10 @@
                       </div>
                       <span class="tag" :class="orderStatusTag(m.payload.status)">{{ m.payload.status }}</span>
                     </div>
+                    <button v-else-if="m.kind==='attachment' && m.payload" class="xm-chat-img" type="button" @click="zoomImage(consultImage(activeConv,m))" aria-label="查看咨询图片">
+                      <img :src="consultImage(activeConv,m)" alt="咨询图片" loading="lazy" />
+                    </button>
+                    <span v-else-if="m.kind==='recalled'" class="xm-recalled">{{ m.text }}</span>
                     <!-- 客户发来的图片：点击看大图 -->
                     <div v-else-if="m.kind==='image' && m.payload && m.payload.url" class="msg-image" title="点击查看大图" @click="zoomImage(chatImg(m.payload.url))">
                       <img :src="chatImg(m.payload.url)" :data-orig="m.payload.url" alt="聊天图片" loading="lazy" @error="imgBroken($event)" />
@@ -340,7 +355,11 @@
                     </a>
                     <template v-else>{{ m.text }}</template>
                   </div>
-                  <div class="msg-time">{{ m.time }}</div>
+                  <div class="msg-time">{{ m.time }}
+                    <button v-if="canRecall(activeConv,m)" type="button" class="link-btn" @click="recallMessage(activeConv,m)">撤回</button>
+                    <span v-if="m.delivery"> · {{ ({unconfigured:'未设置回传地址，仅保存在本地',pending:'等待回传',sending:'回传中',sent:'接收端已确认',failed:'回传未确认'})[m.delivery] }}</span>
+                    <button v-if="['failed','unconfigured'].includes(m.delivery) && permOps" class="link-btn" @click="retryReply(activeConv,m)">重试</button>
+                  </div>
                 </div>
                 </template>
               </div>
@@ -376,6 +395,10 @@
                   @input="autoGrow($event.target)"
                   @keydown.enter.exact.prevent="send"></textarea>
                 <div class="composer-toolbar">
+                  <template v-if="activeConv.channel==='consult' && permOps">
+                    <input type="file" accept="image/png,image/jpeg,image/webp" hidden ref="chatImage" @change="sendChatImage($event)" />
+                    <button class="tool-btn" type="button" title="JPG、PNG、WebP，最大 5 MB" :disabled="sending" @click="pickChatImage"><i class="fa fa-picture-o"></i> 图片</button>
+                  </template>
                   <button class="tool-btn ai" :disabled="aiSuggestLoading" @click="aiReply">
                     <i class="fa" :class="aiSuggestLoading ? 'fa-spinner spin' : 'fa-magic'"></i> AI 生成回复
                   </button>
@@ -384,7 +407,7 @@
                     <i class="fa fa-shopping-bag"></i> 发送订单卡
                   </button>
                   <span class="grow"></span>
-                  <button class="btn btn-primary btn-sm" :disabled="!draft.trim()" @click="send"><i class="fa fa-paper-plane"></i> 发送</button>
+                  <button class="btn btn-primary btn-sm" :disabled="sending || !draft.trim()" @click="send"><i class="fa fa-paper-plane"></i> 发送</button>
                 </div>
               </div>
             </div>
@@ -476,7 +499,7 @@
                 <div class="ticket-item-reason">{{ t.reason }}</div>
                 <div class="ticket-item-foot">
                   <span class="tag" :class="priorityTag(t.priority)[0]">{{ priorityTag(t.priority)[1] }}</span>
-                  <span style="font-size:11px;color:#86909C">{{ t.createdAt }}</span>
+                  <span class="xm-deadline" :class="{late:slaText(t).startsWith('已超时')}">{{ slaText(t) }}</span>
                 </div>
               </div>
               <div class="empty" v-if="!filteredTickets.length"><i class="fa fa-check-circle-o"></i><p>该分类下暂无工单</p></div>
@@ -499,6 +522,11 @@
               </div>
             </div>
 
+            <div class="xm-service-row">
+              <span class="xm-deadline" :class="{late:slaText(activeTicket).startsWith('已超时')}">{{ slaText(activeTicket) }}</span>
+              <span v-if="activeTicket.dueAt">截止 {{ new Date(activeTicket.dueAt).toLocaleString() }}</span>
+              <button class="link-btn" v-if="isPermAdmin" style="margin-left:auto" @click="openPolicy">时限设置</button>
+            </div>
             <div class="meta-grid">
               <div class="meta-cell"><div class="k">订单号</div><div class="v">{{ activeTicket.orderNo }}</div></div>
               <div class="meta-cell"><div class="k">顾客</div><div class="v">{{ activeTicket.customer }}</div></div>
@@ -546,11 +574,8 @@
             </div>
 
             <div class="detail-section">
-              <div class="detail-section-title"><i class="fa fa-bolt" style="color:#FF7D00"></i> 快捷操作</div>
+              <div class="detail-section-title"><i class="fa fa-bolt" style="color:#FF7D00"></i> 工单辅助 · 退款及履约请在平台后台处理</div>
               <div style="display:flex;gap:9px;flex-wrap:wrap">
-                <button class="btn btn-success btn-sm" @click="setTicketStatus('done'); toast('已同意退款并关闭工单','ok')"><i class="fa fa-check"></i> 同意退款</button>
-                <button class="btn btn-danger btn-sm" @click="toast('已拒绝并说明原因','warn')"><i class="fa fa-times"></i> 拒绝并说明</button>
-                <button class="btn btn-ghost btn-sm" @click="toast('已转接人工售后专员','ok')"><i class="fa fa-user"></i> 转人工</button>
                 <button class="btn btn-ghost btn-sm" @click="askAdvice"><i class="fa fa-comment-o"></i> 生成安抚话术</button>
               </div>
             </div>
@@ -565,14 +590,32 @@
           <div class="dash-toolbar">
             <div>
               <div style="font-size:15px;font-weight:700">经营概览</div>
-              <div style="font-size:12px;color:#86909C;margin-top:2px">数据周期：近 7 天 · 全部店铺</div>
+              <div style="font-size:12px;color:#86909C;margin-top:2px">导出范围为已授权店铺的全部记录 · CSV</div>
             </div>
             <div style="display:flex;gap:6px">
-              <span class="chip active">近 7 天</span>
-              <span class="chip" @click="toast('示例数据仅展示近 7 天','warn')">近 30 天</span>
+              <a v-if="canSee('inbox')" href="/api/reports/conversations" class="btn btn-ghost btn-sm" download>导出会话</a>
+              <a v-if="canSee('aftersales')" href="/api/reports/tickets" class="btn btn-ghost btn-sm" download>导出工单</a>
+              <a v-if="canSee('qc')" href="/api/reports/qc" class="btn btn-ghost btn-sm" download>导出质检</a>
             </div>
           </div>
 
+          <template v-if="liveBoard">
+            <div class="kpi-grid" v-if="liveCounts">
+              <div class="kpi-card" v-for="(value,title) in {'会话总数':liveCounts.conversations,'未读消息':liveCounts.unread,'消息总数':liveCounts.messages,'待处理工单':liveCounts.tickets.pending,'处理中工单':liveCounts.tickets.processing}" :key="title">
+                <div class="kpi-label">{{ title }}</div><div class="kpi-value">{{ value }}</div>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3>各店接待情况</h3><button class="link-btn" @click="loadDashboard">刷新</button></div>
+              <table v-if="liveRows.length" class="table">
+                <thead><tr><th>店铺</th><th>平台</th><th>会话总数</th><th>待接待</th><th>人工</th><th>AI</th><th>未读</th></tr></thead>
+                <tbody><tr v-for="s in liveRows" :key="s.id"><td>{{s.name}}</td><td>{{s.platform}}</td><td>{{s.total}}</td><td>{{s.waiting}}</td><td>{{s.human}}</td><td>{{s.ai}}</td><td>{{s.unread}}</td></tr></tbody>
+              </table>
+              <div v-else class="empty"><p>暂无已授权店铺</p><button v-if="isPermAdmin" class="link-btn" @click="go('stores')">前往店铺管理</button></div>
+            </div>
+          </template>
+          <template v-else>
+          <p class="muted">当前为演示看板，导出的 CSV 使用数据库记录。</p>
           <!-- KPI -->
           <div class="kpi-grid">
             <div class="kpi-card" v-for="k in dashboard.kpis" :key="k.key">
@@ -741,6 +784,7 @@
               </table>
             </div>
           </div>
+          </template>
         </div>
 
         <!-- ========== 店铺工作区（内置浏览器） ========== -->
@@ -752,7 +796,7 @@
               <button class="ws-tool" title="工单" @click="go('tickets')"><i class="fa fa-exclamation-circle"></i></button>
               <button class="ws-tool" title="店铺设置" @click="openCfgFromWs('settings')"><i class="fa fa-cog"></i></button>
               <button class="ws-tool" title="刷新" @click="wsReload"><i class="fa fa-refresh"></i></button>
-              <span class="ws-quota"><i class="fa fa-circle-o"></i> 余额 <b>{{ overview.quota.remain }}</b> 条</span>
+              <span class="ws-quota"><i class="fa fa-circle-o"></i> 本月 AI <b>{{ overview.quota.used }}</b> 次{{ overview.quota.total ? " · 剩余 " + overview.quota.remain + " 次" : "" }}</span>
             </div>
             <div class="ws-urlbar">
               <button @click="wsBack" :disabled="wsIndex<=0" title="后退"><i class="fa fa-arrow-left"></i></button>
@@ -1246,7 +1290,8 @@
               <p>AI 按响应时长、话术规范、情绪安抚、解决方案四个维度自动打分</p>
             </div>
             <div class="mod-head-actions">
-              <button class="btn btn-ghost btn-sm" @click="loadQc(); toast('已重新质检', 'ok')"><i class="fa fa-refresh"></i> 重新质检</button>
+              <button v-if="isPermAdmin" class="btn btn-soft btn-sm" @click="openPolicy">敏感词与时限</button>
+              <button class="btn btn-ghost btn-sm" @click="loadQc"><i class="fa fa-refresh"></i> 刷新记录</button>
             </div>
           </div>
 
@@ -1352,15 +1397,7 @@
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-head"><h3>评分维度</h3><span class="sub">AI 自动打分依据，可在「AI 设置」中调整语气与策略</span></div>
-            <div class="panel-body" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px">
-              <div><div style="font-weight:700;font-size:13px;margin-bottom:5px">响应时长（30%）</div><div style="font-size:12px;color:#86909C;line-height:1.6">首响 ≤ 30 秒、平均响应 ≤ 60 秒为满分</div></div>
-              <div><div style="font-weight:700;font-size:13px;margin-bottom:5px">话术规范（25%）</div><div style="font-size:12px;color:#86909C;line-height:1.6">禁用词、必答项、敬语与结束语完整度</div></div>
-              <div><div style="font-weight:700;font-size:13px;margin-bottom:5px">情绪安抚（25%）</div><div style="font-size:12px;color:#86909C;line-height:1.6">负面情绪识别后是否致歉并提供补偿方案</div></div>
-              <div><div style="font-weight:700;font-size:13px;margin-bottom:5px">解决方案（20%）</div><div style="font-size:12px;color:#86909C;line-height:1.6">是否给出明确可执行的下一步与时效承诺</div></div>
-            </div>
-          </div>
+          <p class="muted">新消息命中敏感词时自动生成风险记录和预警，初始分为 50 分，复核后以人工评分为准。</p>
         </div>
 
         <!-- ========== 知识管理 ========== -->
@@ -1393,7 +1430,8 @@
                   <i class="fa fa-paperclip"></i> 引用素材：{{ materialById(k.materialId).name }}
                 </a>
               </div>
-              <button class="icon-btn kb-del" style="width:26px;height:26px" title="删除" @click="delKb(k)"><i class="fa fa-trash-o"></i></button>
+              <button v-if="permOps" class="link-btn" @click="kbForm={...k};kbOpen=true"><i class="fa fa-pencil"></i> 编辑</button>
+              <button v-if="permOps" class="icon-btn kb-del" style="width:26px;height:26px" title="删除" @click="delKb(k)"><i class="fa fa-trash-o"></i></button>
             </div>
             <div class="empty" v-if="!kbList.length" style="grid-column:1/-1"><i class="fa fa-book"></i><p>没有匹配的知识条目</p></div>
           </div>
@@ -1437,6 +1475,10 @@
               </div>
               <div class="ai-kb-stat" v-if="aiDocStats">
                 <div class="ai-kb-stat-title">知识库状态</div>
+                <button v-if="isPermAdmin" class="link-btn" @click="rebuildIndex">重建向量索引</button>
+                <div class="xm-doc-list">
+                  <button class="link-btn" v-for="doc in aiDocs" :key="doc.id" :title="doc.title" @click="editDoc(doc.id)"><i class="fa fa-pencil"></i> {{ doc.title }}</button>
+                </div>
                 <div>文档 <b>{{ aiDocStats.docs }}</b> · 片段 <b>{{ aiDocStats.chunks }}</b></div>
                 <div>Embedding：<span class="chip sm">{{ aiDocStats.embedding }}</span></div>
                 <div>检索：<span class="chip sm">{{ aiDocStats.vectorStore }}</span></div>
@@ -1458,14 +1500,14 @@
                 <div class="ai-msg" v-for="(m,i) in aiMessages" :key="i" :class="m.role">
                   <div class="ai-msg-avatar"><i class="fa" :class="m.role==='user'?'fa-user':'fa-robot'"></i></div>
                   <div class="ai-msg-body">
-                    <div class="ai-msg-content" v-html="m.html || m.content"></div>
+                    <div class="ai-msg-content" v-html="m.html || escapeHtml(m.content)"></div>
                     <div class="ai-msg-sources" v-if="m.sources && m.sources.length">
                       <span class="ai-src-label"><i class="fa fa-quote-left"></i> 引用资料</span>
                       <span class="ai-src-chip" v-for="(s,si) in m.sources" :key="si">{{ s.title }}<em v-if="s.platform"> · {{ s.platform }}</em></span>
                     </div>
                     <div class="ai-msg-tools" v-if="m.toolCalls && m.toolCalls.length">
                       <span class="ai-tool-chip" v-for="(t,ti) in m.toolCalls" :key="ti" :class="t.status">
-                        <i class="fa fa-cog"></i> {{ t.name }} · {{ t.status==='done'?'已执行':(t.needConfirm?'待确认':'已拒绝') }}
+                        <i class="fa fa-cog"></i> {{ t.name }} · {{ t.status==='done'?'已执行':t.status==='simulated'?'演示，未执行':(t.needConfirm?'待确认':'已拒绝') }}
                       </span>
                     </div>
                   </div>
@@ -1825,7 +1867,7 @@
             </div>
 
             <div class="modal-foot">
-              <button class="btn btn-ghost" @click="copyText(ord.tracking || ord.no)"><i class="fa fa-copy"></i> 复制运单号</button>
+              <button class="btn btn-ghost" v-if="ord.tracking" @click="copyText(ord.tracking)"><i class="fa fa-copy"></i> 复制运单号</button>
               <span class="sp"></span>
               <button class="btn btn-ghost" @click="askOrder('logistics'); ordOpen=false"><i class="fa fa-truck"></i> 生成物流回复</button>
               <button class="btn btn-primary" @click="sendOrderCard(); ordOpen=false"><i class="fa fa-share-square-o"></i> 发给顾客</button>
@@ -1950,7 +1992,7 @@
           <div class="mod-head">
             <div>
               <h2>子账号管理</h2>
-              <p>为坐席分配账号、店铺与 AI 点数，账号密码由你设定，可随时禁用</p>
+              <p>为坐席分配账号和店铺，设置权限与成员点数。AI 调用按工作空间统计</p>
             </div>
             <div class="mod-head-actions">
               <button class="btn btn-ghost btn-sm" @click="loadMembers(); toast('已刷新','ok')"><i class="fa fa-refresh"></i> 刷新</button>
@@ -1969,7 +2011,7 @@
               <span class="chip" :class="{active: memberOnline==='offline'}" @click="memberOnline='offline'">离线</span>
               <span class="chip" :class="{active: memberOnline==='disabled'}" @click="memberOnline='disabled'">已禁用</span>
               <span class="grow"></span>
-              <span class="muted">共 {{ memberList.length }} 个账号 · 在线 {{ members.filter(m=>m.online && m.status==='active').length }}</span>
+              <span class="muted">共 {{ memberList.length }} 个账号<span v-if="!members.some(m=>m.online === null)"> · 在线 {{ members.filter(m=>m.online && m.status==='active').length }}</span></span>
             </div>
 
             <div class="panel table-panel">
@@ -1979,7 +2021,7 @@
                     <th>账号</th>
                     <th>角色</th>
                     <th>权限</th>
-                    <th class="num">剩余点数</th>
+                    <th class="num">成员点数</th>
                     <th class="num">店铺数</th>
                     <th class="num">店铺在线</th>
                     <th>在线状态</th>
@@ -2005,7 +2047,7 @@
                     <td class="num">{{ m.storeOnline }} / {{ m.storeCount }}</td>
                     <td>
                       <span class="dot-live" :class="{on: m.online && m.status==='active'}"></span>
-                      {{ m.online && m.status==='active' ? '在线' : '离线' }}
+                      {{ m.online === null ? '未知' : m.online && m.status==='active' ? '在线' : '离线' }}
                     </td>
                     <td><span class="tag" :class="m.status==='active' ? 'tag-green' : 'tag-red'">{{ m.status==='active' ? '正常' : '已禁用' }}</span></td>
                     <td class="op">
@@ -2043,7 +2085,7 @@
           <div class="settings-wrap">
             <div class="settings-card">
               <h3><i class="fa fa-plug" style="color:#165DFF"></i> 大模型接入</h3>
-              <div class="desc">接入任意 OpenAI 兼容接口（DeepSeek / 通义千问 / Kimi / OpenAI 等）。API Key 仅保存在服务端，不会下发到浏览器。未配置时使用演示引擎。</div>
+              <div class="desc">接入任意 OpenAI 兼容接口（DeepSeek / 通义千问 / Kimi / OpenAI 等）。API Key 仅保存在服务端，不会下发到浏览器。未配置时，生产环境由人工接待，开发环境可使用演示引擎。</div>
 
               <div class="preset-row">
                 <button class="preset" v-for="p in presets()" :key="p.key" :class="{active: cfgProvider===p.key}" @click="applyPreset(p)">{{ p.label }}</button>
@@ -2065,7 +2107,7 @@
               <div class="field">
                 <label class="field-label">API Key</label>
                 <input class="input" type="password" v-model="cfgKey" placeholder="sk-...（仅本次保存到服务端，前端不留存）" autocomplete="off" />
-                <div class="field-hint">已配置时此处留空表示保留原 Key；点击「清除 Key」可切回演示模式。</div>
+                <div class="field-hint">保留原地址时，密钥留空可沿用原值。更换地址请重新填写密钥。</div>
               </div>
               <div style="display:flex;gap:9px;flex-wrap:wrap">
                 <button class="btn btn-primary" @click="saveConfig"><i class="fa fa-save"></i> 保存配置</button>
@@ -2083,8 +2125,8 @@
 
               <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 0 16px">
                 <div>
-                  <div style="font-size:13.5px;font-weight:600">顾客追问模拟</div>
-                  <div style="font-size:12px;color:#86909C;margin-top:2px">发送后自动模拟顾客回复，方便演示对话闭环</div>
+                  <div style="font-size:13.5px;font-weight:600">AI 自动接待</div>
+                  <div style="font-size:12px;color:#86909C;margin-top:2px">仅对已开启 AI 首响的店铺生效，人工接管后停止自动回复</div>
                 </div>
                 <div class="switch" :class="{on: autoReply}" @click="autoReply=!autoReply"></div>
               </div>
@@ -2479,7 +2521,7 @@
             <div v-if="detailBridge && !detailBridge.online" style="font-size:12px;color:#4e5969;line-height:1.9;margin:0 0 12px;background:#f7f8fa;border-radius:8px;padding:10px 12px">
               <b style="color:#1f2329">网页监听未上线，按这三步开启（不用平台 API）：</b><br />
               1. 点右上「扩展」下载压缩包并解压，浏览器打开 <code>edge://extensions</code>（Chrome 用 <code>chrome://extensions</code>）→ 开「开发者模式」→「加载已解压的扩展程序」选解压后的文件夹；<br />
-              2. 点「复制 Webhook」→ 粘贴到扩展弹窗（<b>会自动填好</b>）→ 点「测试连接」；<br />
+              2. 点「复制 Webhook」→ 粘贴到扩展弹窗并点「保存」→ 点「测试连接」；<br />
               3. 点「打开店铺后台」登录拼多多 → 进 <b>多多客服聊天页</b> → <b>按 F5 刷新这个页面</b>（扩展更新后必须刷新）并保持标签页开着。<br />
               <span style="color:#86909c">状态每 5 秒自动刷新，无需手动重开本窗口。刷新后点一下浏览器右上角扩展图标，能看到「识别到 N 条消息，当前客户：xxx」就说明接上了；看不到就点弹窗里的「上传页面诊断」，把当前页面结构传给工作台，我按真实结构校准抓取规则。</span>
             </div>
@@ -2501,8 +2543,9 @@
                 <button class="btn btn-ghost btn-sm" @click="resetInboxToken"><i class="fa fa-refresh"></i> 重置</button>
               </div>
               <div style="font-size:12px;color:#86909C;margin-top:6px;line-height:1.7">
-                POST JSON：<code>{"text":"顾客说的话","name":"买家昵称","visitor":"访客标识","order_no":"订单号"}</code><br />
-                字段也兼容 content/msg、customer/nick/buyer_nick、openid。淘宝客服机器人、小程序、独立站表单都能直接推。
+                <b>{{ detailDiag.inbox.replyConfigured ? '已配置回传地址' : '尚未配置回复回传地址，回复仅保存至工作台' }}</b><br />
+                POST JSON：<code>{"messageId":"平台消息编号","text":"顾客说的话" ,"name":"买家昵称","visitor":"访客标识","order_no":"订单号"}</code><br />
+                必填 text 和稳定的 visitor，重试请复用 messageId。外部平台需先通过授权适配服务转换消息。
               </div>
             </div>
 
@@ -3364,11 +3407,39 @@
     </div>
   </div>
 
+  <div class="modal-mask" v-if="newCase" @click.self="newCase=null">
+    <form class="modal-card" style="max-width:480px" @submit.prevent="createTicket">
+      <div class="modal-head"><div class="modal-title">创建售后工单</div></div>
+      <div class="modal-body">
+        <label class="field-label">问题说明</label><textarea class="textarea" rows="4" required maxlength="500" v-model="newCase.reason"></textarea>
+        <label class="field-label">处理优先级</label>
+        <select class="select" v-model="newCase.priority"><option value="high">高</option><option value="normal">普通</option><option value="low">低</option></select>
+      </div>
+      <div class="modal-foot"><button class="btn btn-ghost" type="button" @click="newCase=null">取消</button><button class="btn btn-primary" :disabled="newCase.busy">创建工单</button></div>
+    </form>
+  </div>
+  <div class="modal-mask" v-if="editingPolicy" @click.self="editingPolicy=null">
+    <form class="modal-card" style="max-width:530px" @submit.prevent="savePolicy">
+      <div class="modal-head"><div class="modal-title">质检与工单时限</div></div>
+      <div class="modal-body">
+        <label class="field-label">敏感词 · 用逗号、顿号或换行分隔</label>
+        <textarea class="textarea" rows="4" v-model="editingPolicy.words"></textarea>
+        <div class="xm-sla-fields">
+          <label v-for="(label,key) in {high:'高',normal:'普通',low:'低'}" :key="key">{{ label }}优先级（小时）
+            <input class="input" type="number" min="1" max="720" required v-model.number="editingPolicy[key]" />
+          </label>
+        </div>
+        <p class="muted">从创建时刻连续计时。已确定截止时间的工单保留原时限。</p>
+      </div>
+      <div class="modal-foot"><button class="btn btn-ghost" type="button" @click="editingPolicy=null">取消</button><button class="btn btn-primary">保存规则</button></div>
+    </form>
+  </div>
+
   <!-- ========== 新增知识 ========== -->
   <div class="modal-mask" v-if="kbOpen" @click.self="kbOpen=false">
     <div class="modal-card" style="max-width:520px">
       <div class="modal-head">
-        <div class="modal-title"><i class="fa fa-book" style="color:#0EA5B7"></i> 新增店铺知识</div>
+        <div class="modal-title"><i class="fa fa-book" style="color:#0EA5B7"></i> {{ kbForm.id ? '编辑' : '新增' }}店铺知识</div>
         <button class="icon-btn" @click="kbOpen=false"><i class="fa fa-times"></i></button>
       </div>
       <div class="modal-body">
@@ -3400,7 +3471,7 @@
   <div class="modal-mask" v-if="aiDocOpen" @click.self="aiDocOpen=false">
     <div class="modal-card" style="max-width:600px">
       <div class="modal-head">
-        <div class="modal-title"><i class="fa fa-file-upload" style="color:#165DFF"></i> 上传知识文档（用于 RAG 检索）</div>
+        <div class="modal-title"><i class="fa fa-file-upload" style="color:#165DFF"></i> {{ aiDocForm.id ? '编辑文档并更新索引' : '上传知识文档' }}</div>
         <button class="icon-btn" @click="aiDocOpen=false"><i class="fa fa-times"></i></button>
       </div>
       <div class="modal-body">
@@ -3433,7 +3504,7 @@
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" @click="aiDocOpen=false">取消</button>
-        <button class="btn btn-primary" :disabled="aiDocUploading" @click="uploadAiDoc"><i class="fa fa-upload"></i> {{ aiDocUploading?'入库中…':'上传并入库' }}</button>
+        <button class="btn btn-primary" :disabled="aiDocUploading" @click="uploadAiDoc"><i class="fa fa-upload"></i> {{ aiDocUploading?'入库中…':(aiDocForm.id?'保存并更新索引':'上传并入库') }}</button>
       </div>
     </div>
   </div>
@@ -3472,7 +3543,7 @@
             </select>
           </div>
           <div class="field">
-            <label class="field-label">剩余 AI 点数</label>
+            <label class="field-label">成员点数（仅作记录）</label>
             <input class="input" type="number" min="0" v-model="memberOpen.form.points" placeholder="1000" />
           </div>
         </div>
@@ -3541,7 +3612,7 @@
         </div>
         <div class="field" style="margin-bottom:0">
           <label class="field-label">{{ memberOpen.mode==='create' ? '初始密码' : '重置密码（留空则不修改）' }}</label>
-          <input class="input" type="password" v-model="memberOpen.form.password" placeholder="至少 6 位" />
+          <input class="input" type="password" v-model="memberOpen.form.password" placeholder="需为 12 至 256 位" />
         </div>
       </div>
       <div class="modal-foot">
@@ -3570,7 +3641,7 @@
         </div>
         <div class="field">
           <label class="field-label">新密码</label>
-          <input class="input" type="password" v-model="pwdForm.password" placeholder="至少 6 位" />
+          <input class="input" type="password" v-model="pwdForm.password" placeholder="需为 12 至 256 位" />
         </div>
         <div class="field" style="margin-bottom:0">
           <label class="field-label">确认新密码</label>

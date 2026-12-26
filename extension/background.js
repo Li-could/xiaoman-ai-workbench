@@ -10,107 +10,44 @@ const ALARM = 'xm-beat';
 /* MV3 规定 alarms 最小周期为 0.5 分钟（30s），小于该值会被强制钳制并在部分版本报错 */
 const BEAT_MIN = 0.5;
 
-/* 绑定店铺（农得利植保店）的收单令牌。同一个令牌在本机与线上服务都有效，
- * 因此扩展会自动在下面几个地址里挑一个「活着的」用：
- *   1. 本机工作台 127.0.0.1:8787（本地启动 server.js 时首选）
- *   2. 线上工作台 your-domain.example.com（本机没开时自动兜底）
- * 用户不需要再手动填任何地址。 */
-const STORE_TOKEN = 'ik_your_webhook_token';
-const ENDPOINTS = [
-  'https://your-domain.example.com',
-  'http://127.0.0.1:8787',
-];
-const DEFAULT_HOOK_URL = ENDPOINTS[0] + '/api/hooks/inbox/' + STORE_TOKEN;
-
-/* 记住上次连通的地址，减少失败重试 */
-let activeBase = '';
-try {
-  chrome.storage.local.get({ activeBase: '' }, (v) => { activeBase = (v && v.activeBase) || ''; });
-} catch (e) { /* ignore */ }
-
-function originOf(url) {
-  try { return new URL(url).origin; } catch (e) { return ''; }
-}
-
-/* 自动配置 Webhook：没有配置或配置成旧地址时，写入本机默认地址 */
-function ensureDefaultCfg() {
-  return new Promise((resolve) => {
-    try {
-      chrome.storage.sync.get({ hookUrl: '', enabled: true }, (v) => {
-        if (chrome.runtime.lastError) return resolve();
-        const cur = String((v && v.hookUrl) || '').trim();
-        const usable = Boolean(tokenOf(cur));
-        if (usable && v.enabled) {
-          if (!activeBase) activeBase = originOf(cur);
-          return resolve();
-        }
-        chrome.storage.sync.set(
-          { hookUrl: DEFAULT_HOOK_URL, enabled: true },
-          () => { activeBase = ENDPOINTS[0]; resolve(); }
-        );
-      });
-    } catch (e) { resolve(); }
-  });
-}
-
-/* 统一请求：按「上次可用 → 本机 → 线上」顺序尝试，任一成功即记住 */
-async function apiFetch(path, body, opts) {
-  const o = opts || {};
-  const tries = [];
-  if (activeBase) tries.push(activeBase);
-  ENDPOINTS.forEach((b) => { if (tries.indexOf(b) < 0) tries.push(b); });
-  let lastErr = '';
-  for (let i = 0; i < tries.length; i++) {
-    const base = tries[i];
-    try {
-      const r = await fetch(base + path, {
-        method: o.method || 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      const j = await r.json().catch(() => ({}));
-      /* 令牌错/店铺不存在这类业务错误不该换地址重试，直接返回 */
-      if (r.ok || (r.status >= 400 && r.status < 500 && j && j.error)) {
-        if (r.ok && activeBase !== base) {
-          activeBase = base;
-          try { chrome.storage.local.set({ activeBase: base }); } catch (e) { /* ignore */ }
-        }
-        return Object.assign({ __status: r.status, __ok: r.ok }, j);
-      }
-      lastErr = 'HTTP ' + r.status;
-    } catch (e) {
-      lastErr = String((e && e.message) || e);
+// 未配置时保持关闭。一次操作只使用同一份配置，不向其他工作台重试。
+async function apiFetch(c, path, body) {
+  try {
+    const url = new URL(c.hookUrl);
+    if (!c.enabled || !tokenOf(c.hookUrl) || url.username || url.password ||
+        !(url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname)))) {
+      return { __ok:false,error:'请先配置工作台 HTTPS 地址或本机地址' };
     }
+    const r = await fetch(url.origin + path, {
+      method:'POST', credentials:'omit', redirect:'error', signal:AbortSignal.timeout(15000),
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+    });
+    const result = await r.json();
+    return { ...result, __status:r.status, __ok:r.ok };
+  } catch {
+    return { __ok:false, __offline:true, error:'连接工作台失败' };
   }
-  return { __ok: false, __offline: true, error: lastErr || '连不上工作台' };
 }
-function hookPath() { return '/api/hooks/inbox/' + STORE_TOKEN; }
+function hookPath(c) { return '/api/hooks/inbox/' + tokenOf(c.hookUrl); }
 
 function cfg() {
   return new Promise((resolve) => {
     try {
-      chrome.storage.sync.get(
-        { hookUrl: '', beatUrl: '', enabled: true, selectors: null },
+      chrome.storage.local.get(
+        { hookUrl: '', beatUrl: '', enabled: false, selectors: null },
         (v) => {
-          if (chrome.runtime.lastError) return resolve({ hookUrl: '', beatUrl: '', enabled: true, selectors: null });
+          if (chrome.runtime.lastError) return resolve({ hookUrl: '', beatUrl: '', enabled: false, selectors: null });
           resolve(v || {});
         }
       );
     } catch (e) {
-      resolve({ hookUrl: '', beatUrl: '', enabled: true, selectors: null });
+      resolve({ hookUrl: '', beatUrl: '', enabled: false, selectors: null });
     }
   });
 }
 
-/* 由 hook 地址推导 beat 地址（同一台服务） */
-function beatUrlOf(hookUrl) {
-  try {
-    const u = new URL(hookUrl);
-    return u.origin + '/api/bridge/beat';
-  } catch (e) { return ''; }
-}
 function tokenOf(hookUrl) {
-  const m = /\/api\/hooks\/inbox\/([^/?]+)/.exec(hookUrl || '');
+  const m = /\/api\/hooks\/inbox\/(ik_[0-9a-f]{32})$/.exec(hookUrl || '');
   return m ? m[1] : '';
 }
 function platformOf(host) {
@@ -128,10 +65,10 @@ async function beat(extra = {}) {
   const c = await cfg();
   if (!c.enabled || !c.hookUrl) return;
   try {
-    await apiFetch('/api/bridge/beat', {
-      token: tokenOf(c.hookUrl) || STORE_TOKEN,
+    await apiFetch(c, '/api/bridge/beat', {
+      token: tokenOf(c.hookUrl),
       platform: platformOf(extra.host || (extra.url ? new URL(extra.url).host : '')),
-      page: extra.url || '',
+      page: extra.url ? new URL(extra.url).origin : '',
       capturedAt: extra.capturedAt || 0,
     });
   } catch (e) { /* 工作台没启动时静默，下个周期再试 */ }
@@ -141,7 +78,7 @@ async function beat(extra = {}) {
 async function forward(msg) {
   const c = await cfg();
   if (!c.enabled || !c.hookUrl) return { ok: false, error: '未配置或未开启' };
-  const j = await apiFetch(hookPath(), msg);
+  const j = await apiFetch(c, hookPath(c), msg);
   return { ok: Boolean(j.__ok && j.ok), status: j.__status, error: j.error || '' };
 }
 
@@ -149,7 +86,7 @@ async function forward(msg) {
 async function forwardThread(payload) {
   const c = await cfg();
   if (!c.enabled || !c.hookUrl) return { ok: false, error: '未配置或未开启' };
-  const j = await apiFetch(hookPath() + '/thread', payload);
+  const j = await apiFetch(c, hookPath(c) + '/thread', payload);
   return Object.assign({ ok: Boolean(j.__ok && j.ok), status: j.__status }, j);
 }
 
@@ -157,8 +94,8 @@ async function forwardThread(payload) {
 async function postSnapshot(payload) {
   const c = await cfg();
   if (!c.enabled || !c.hookUrl) return { ok: false, error: '未配置或未开启' };
-  const j = await apiFetch('/api/bridge/snapshot', {
-    token: tokenOf(c.hookUrl) || STORE_TOKEN,
+  const j = await apiFetch(c, '/api/bridge/snapshot', {
+    token: tokenOf(c.hookUrl),
     data: payload.data || payload,
   });
   return Object.assign({ ok: Boolean(j.__ok && j.ok), status: j.__status }, j);
@@ -168,8 +105,8 @@ async function postSnapshot(payload) {
 async function pollReplies() {
   const c = await cfg();
   if (!c.enabled || !c.hookUrl) return { ok: false, replies: [] };
-  const j = await apiFetch('/api/bridge/replies', {
-    token: tokenOf(c.hookUrl) || STORE_TOKEN,
+  const j = await apiFetch(c, '/api/bridge/replies', {
+    token: tokenOf(c.hookUrl),
     limit: 5,
   });
   return { ok: Boolean(j.__ok && j.ok), replies: j.replies || [] };
@@ -179,8 +116,8 @@ async function pollReplies() {
 async function ackReplies(sent, failed) {
   const c = await cfg();
   if (!c.hookUrl) return { ok: false };
-  const j = await apiFetch('/api/bridge/replies/ack', {
-    token: tokenOf(c.hookUrl) || STORE_TOKEN,
+  const j = await apiFetch(c, '/api/bridge/replies/ack', {
+    token: tokenOf(c.hookUrl),
     sent: sent || [],
     failed: failed || [],
   });
@@ -234,12 +171,3 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 chrome.alarms.create(ALARM, { periodInMinutes: BEAT_MIN });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === ALARM) beat().catch(() => {}); });
-
-/* 安装/更新后：写入默认 Webhook + 重建心跳闹钟 */
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create(ALARM, { periodInMinutes: BEAT_MIN });
-  ensureDefaultCfg();
-});
-/* 浏览器启动时兜底一次（防止只装未刷的情况） */
-chrome.runtime.onStartup.addListener(() => { ensureDefaultCfg(); });
-ensureDefaultCfg();

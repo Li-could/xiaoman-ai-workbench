@@ -22,8 +22,9 @@ const cluster = require('cluster');
 const os = require('os');
 const { loadEnv } = require('./lib/env');
 loadEnv();
+require('./lib/production').validate();
 
-const NUM = Math.max(1, Math.min(
+const NUM = process.env.NODE_ENV !== 'production' || process.env.DB_DRIVER === 'sqlite' ? 1 : Math.max(1, Math.min(
   parseInt(process.env.WEB_CONCURRENCY || '', 10) || Math.min(os.cpus().length || 1, 8),
   32
 ));
@@ -46,6 +47,7 @@ if (cluster.isPrimary) {
       console.log(`  工作进程   pid=${worker.process.pid}（leader：负责 TMC 轮询）`);
     }
     worker.on('exit', (code, signal) => {
+      if (shuttingDown) return;
       if (isLeader) {
         leaderAlive = false;
         console.warn('  [集群] leader 进程退出，将选举新 leader');
@@ -57,7 +59,7 @@ if (cluster.isPrimary) {
         console.error('  [集群] 60 秒内重启超过 10 次，主进程退出（请检查 data/runtime-errors.log）');
         process.exit(1);
       }
-      setTimeout(forkWorker, 1000);
+      setTimeout(() => { if (!shuttingDown) forkWorker(); }, 1000);
     });
   }
 

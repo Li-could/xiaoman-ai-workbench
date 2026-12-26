@@ -21,3 +21,8 @@ venv/
 # 系统
 .DS_Store
 Thumbs.db
+.env.*
+!.env.example
+!.env.production.example
+dist/
+public/uploads/up_*

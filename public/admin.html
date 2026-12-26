@@ -274,7 +274,7 @@
         </div>
         <div class="field">
           <label>{{ userModal.mode==='create' ? '初始密码' : '重置密码（留空则不修改）' }}</label>
-          <input class="input" v-model="userModal.form.password" placeholder="至少 6 位" />
+          <input class="input" type="password" autocomplete="new-password" v-model="userModal.form.password" placeholder="需为 12 至 256 位" />
         </div>
       </div>
       <div class="modal-foot">

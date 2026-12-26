@@ -24,9 +24,10 @@ route('GET', '/api/flows', async (c) => {
 route('GET', '/api/flows/:id/runs', async (c) => {
   const row = get('SELECT id FROM agent_flows WHERE id = ? AND tenant_id = ?', c.params.id, c.tenant.id);
   if (!row) return sendJSON(c.res, 404, { error: '工作流不存在' });
+  const sw = scopeWhere(scopedStoreIds(c.user),'cv.store_id');
   const items = all(
-    'SELECT id,conv_id,customer,intent,trigger_text,reply,created_at FROM flow_runs WHERE flow_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT 20',
-    row.id, c.tenant.id
+    'SELECT f.id,f.conv_id,f.customer,f.intent,f.trigger_text,f.reply,f.created_at FROM flow_runs f JOIN conversations cv ON cv.id=f.conv_id AND cv.tenant_id=f.tenant_id WHERE f.flow_id=? AND f.tenant_id=?' + sw.sql + ' ORDER BY f.id DESC LIMIT 20',
+    row.id, c.tenant.id, ...sw.params
   );
   return sendJSON(c.res, 200, { items });
 });

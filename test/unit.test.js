@@ -13,6 +13,8 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 
+process.env.ENV_FILE = path.join(os.tmpdir(), 'xm-ignore-env-' + process.pid);
+process.env.APP_SECRET = 'test-only';
 process.env.DB_DRIVER = 'sqlite';
 process.env.DB_FILE = path.join(os.tmpdir(), 'xiaoman-test-' + process.pid + '-' + Date.now() + '.db');
 /* 强制走本地哈希向量，保证 RAG 用例确定性（本机 .env 可能配了真实 Embedding Key） */
@@ -23,6 +25,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert');
 
 after(() => {
+  require('../lib/db').close();
   try { fs.unlinkSync(process.env.DB_FILE); } catch (e) { /* ignore */ }
   try { fs.unlinkSync(process.env.DB_FILE + '-wal'); } catch (e) { /* ignore */ }
   try { fs.unlinkSync(process.env.DB_FILE + '-shm'); } catch (e) { /* ignore */ }
@@ -71,7 +74,7 @@ test('scopeWhere：null 不拼接，空数组永远不匹配，正常走占位�
   const { scopeWhere } = require('../lib/views');
   assert.deepStrictEqual(scopeWhere(null, 'store_id'), { sql: '', params: [] });
   const empty = scopeWhere([], 'store_id');
-  assert.ok(empty.sql.includes("IN ('')"));
+  assert.ok(empty.sql.includes('1=0'));
   assert.deepStrictEqual(empty.params, []);
   const normal = scopeWhere(['a', 'b'], 'store_id');
   assert.ok(normal.sql.includes('IN (?,?)'));

@@ -32,14 +32,17 @@ const APP = {
       stores: B.stores || [],
       conversations: clone(B.conversations),
       tickets: clone(B.tickets),
-      dashboard: B.dashboard || EMPTY_DASH,
+      dashboard: B.dashboard || { ...EMPTY_DASH },
+      liveBoard: !B.dashboard, liveRows: [], liveCounts: null,
       knowledge: clone(B.knowledge),
       quickReplies: clone(B.quickReplies),
       userMenu: false,
+      production: !!B.production,
+      imageTarget: '', sending: false, editingPolicy: null, newCase: null, aiDocs: [], serviceNow: Date.now(),
 
       /* ---------- 数据概览 ---------- */
       overview: {
-        stores: [], kpis: [], quota: { total: 5000, used: 0, remain: 5000 },
+        stores: [], kpis: [], quota: { total: 0, used: 0, remain: null },
         pendingAlerts: 0, pendingQc: 0, pendingTickets: 0, unreadNotices: 0,
         stats: {
           stores_online: 0, stores_total: 0, today_inbound: 0, today_transfer: 0,
@@ -500,7 +503,7 @@ const APP = {
       const q = (this.memberSearch || '').trim().toLowerCase();
       if (q) list = list.filter((m) => (m.name + ' ' + m.email + ' ' + (m.title || '')).toLowerCase().includes(q));
       if (this.memberOnline === 'online') list = list.filter((m) => m.online && m.status === 'active');
-      if (this.memberOnline === 'offline') list = list.filter((m) => !m.online);
+      if (this.memberOnline === 'offline') list = list.filter((m) => m.online === false && m.status === 'active');
       if (this.memberOnline === 'disabled') list = list.filter((m) => m.status !== 'active');
       return list;
     },
@@ -949,7 +952,7 @@ const APP = {
       this.route = route;
       this.userMenu = false;
       const loader = {
-        overview: 'loadOverview',
+        overview: 'loadOverview', dashboard:'loadDashboard',
         stores: 'loadStoreList',
         qc: 'loadQc',
         notify: 'loadNotices',
@@ -1026,6 +1029,14 @@ const APP = {
             if (this.activeConvId === nc.id) this.scrollChatBottom();
             fresh += add.filter((m) => m.role === 'customer').length;
           }
+          old.assigneeId = nc.assigneeId;
+          const updates = new Map(nc.messages.map(m => [m.id,m]));
+          for (const m of old.messages) {
+            const latest = updates.get(m.id);
+            if (!latest || m.kind === 'recalled') continue;
+            if (latest.kind === 'recalled') this.applyRecall(old,m);
+            else if (latest.delivery) m.delivery = latest.delivery;
+          }
           old.lastMsg = nc.lastMsg;
           old.lastTime = nc.lastTime;
           old.status = nc.status;
@@ -1093,66 +1104,127 @@ const APP = {
     async send() {
       const c = this.activeConv;
       const text = this.draft.trim();
-      if (!c || !text) return;
-      const time = this.now();
-      c.messages.push({ role: 'agent', text, time });
-      c.lastMsg = text; c.lastTime = time; c.status = 'human'; c.unread = 0;
-      this.draft = '';
-      this.aiSuggest = '';
-      this.scrollChatBottom();
+      if (!c || !text || this.sending) return;
+      this.sending = true;
       try {
-        await fetch('/api/conversations/' + encodeURIComponent(c.id) + '/messages', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, role: 'agent' }),
-        });
-        this.toast('消息已发送', 'ok');
-      } catch (e) {
-        this.toast('发送失败：' + e.message, 'err');
-      }
-      if (this.autoReply) this.simulateCustomer(c, text);
+        await this.sendReply(c, { text, role:'agent' });
+        if (this.activeConv === c && this.draft.trim() === text) this.draft = '';
+        this.aiSuggest = '';
+      } catch (e) { this.toast(e.message,'err'); }
+      finally { this.sending = false; }
     },
-    simulateCustomer(c, agentText) {
-      // 轻量模拟顾客追问，让演示会话更真实（非 AI 调用，避免消耗额度）
-      const guess = /发货|物流|快递|几天/.test(agentText)
-        ? ['好的，那我等着哈', '能不能今天就发呀']
-        : /退|换|售后/.test(agentText)
-          ? ['那我怎么操作呢', '好吧，我先去申请']
-          : /优惠|券|价格/.test(agentText)
-            ? ['好的我拍下', '还有别的优惠吗']
-            : ['好的谢谢', '嗯嗯明白了'];
-      const pick = guess[Math.floor(Math.random() * guess.length)];
-      setTimeout(async () => {
-        c.messages.push({ role: 'customer', text: pick, time: this.now() });
-        c.lastMsg = pick; c.lastTime = this.now();
-        if (this.activeConvId !== c.id) c.unread = (c.unread || 0) + 1;
-        this.scrollChatBottom();
-        try {
-          const r = await fetch('/api/conversations/' + encodeURIComponent(c.id) + '/messages', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: pick, role: 'customer' }),
-          });
-          /* 服务端即刻触发工作流/AI 回复，回显到对话里 */
-          if (r.ok) {
-            const j = await r.json().catch(() => ({}));
-            if (j.flowRun) {
-              this.toast('已触发工作流「' + j.flowRun.flowName + '」（' + j.flowRun.intent + '）', 'ok');
-              const f = this.flows.find((x) => x.id === j.flowRun.flowId);
-              if (f) f.runs = (f.runs || 0) + 1;
-            }
-            if (j.aiReply) {
-              setTimeout(() => {
-                c.messages.push({ role: 'ai', text: j.aiReply.text, time: j.aiReply.time });
-                c.lastMsg = j.aiReply.text; c.lastTime = j.aiReply.time;
-                c.unread = 0;
-                this.scrollChatBottom();
-              }, 1200);
-            }
-          }
-        } catch (e) { /* 忽略演示消息落库失败 */ }
-      }, 1600 + Math.random() * 1200);
+    consultImage(c,m) {
+      return '/api/conversations/'+encodeURIComponent(c.id)+'/images/'+encodeURIComponent(m.payload.imageId);
     },
+    canRecall(c,m) {
+      return this.permOps && c.channel==='consult' && m.authorId===this.user.id && m.role==='agent' &&
+        m.kind!=='recalled' && this.serviceNow-Date.parse(m.createdAt)<120000;
+    },
+    applyRecall(c,m) {
+      if (m.kind==='attachment' && m.payload && this.zoomUrl===this.consultImage(c,m)) this.closeZoom();
+      Object.assign(m,{kind:'recalled',text:'客服撤回了一条消息',payload:null});
+    },
+    async recallMessage(c,m) {
+      if (!window.confirm('从本次咨询中撤回这条消息？对方可能已经查看或保存。')) return;
+      try {
+        await this.req('/api/conversations/'+encodeURIComponent(c.id)+'/recall',{method:'POST',body:JSON.stringify({messageId:m.id})});
+        this.applyRecall(c,m);
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+    pickChatImage() {
+      this.imageTarget = this.activeConv.id;
+      this.$refs.chatImage.click();
+    },
+    async sendChatImage(e) {
+      const file = e.target.files[0], c = this.activeConv;
+      e.target.value = '';
+      if (!file || this.sending) return;
+      if (this.imageTarget!==c?.id) return this.toast('会话已切换，请重新选择图片','warn');
+      if (file.size>5242880) return this.toast('图片不能大于 5 MB','warn');
+      if (!window.confirm('将图片发送给「'+c.name+'」？')) return;
+      this.sending = true;
+      try { await this.sendReply(c,file); }
+      catch(err) { this.toast(err.message,'err'); }
+      finally { this.sending=false; }
+    },
+    async sendReply(c, body) {
+      const photo = body instanceof File;
+      const { message } = await this.req('/api/conversations/' + encodeURIComponent(c.id) + (photo ? '/images' : '/messages'),
+        photo ? {method:'POST',body,headers:{'Content-Type':body.type}} : {method:'POST',body:JSON.stringify(body)});
+      if (!c.messages.some(m=>m.id === message.id)) c.messages.push(message);
+      c.status = 'human'; c.unread = 0;
+      this.scrollChatBottom();
+      this.toast(message.delivery === 'unconfigured' ? '未配置回传地址，回复仅保存到工作台' : message.delivery ? '已保存，等待回传' : c.channel === 'consult' ? '回复已保存至咨询页' : '回复已保存至会话','ok');
+    },
+    async retryReply(c, m) {
+      if (c.channel?.startsWith('web_') && !window.confirm('请先核对平台聊天记录，确认这条消息尚未发出。继续补发吗？')) return;
+      try {
+        await this.req('/api/conversations/' + encodeURIComponent(c.id) + '/retry', {method:'POST',body:JSON.stringify({messageId:m.id})});
+        m.delivery = 'pending';
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+    async assign(c,userId) {
+      try {
+        const result = await this.req('/api/conversations/' + encodeURIComponent(c.id) + '/assign', {method:'POST',body:JSON.stringify({userId})});
+        Object.assign(c,result);
+        this.toast(userId ? '已分配，转为人工接待' : '已放回待接待列表');
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+    async createTicket() {
+      const draft = this.newCase;
+      if (!draft?.reason.trim() || draft.busy) return;
+      draft.busy = true;
+      try {
+        const result = await this.req('/api/conversations/' + encodeURIComponent(draft.conv) + '/ticket', {method:'POST',body:JSON.stringify(draft)});
+        this.newCase = null;
+        await this.reloadAll();
+        this.serviceNow = Date.now();
+        this.ticketFilter = 'all';
+        this.activeTicketId = result.id;
+        this.go('aftersales');
+      } catch(e) { this.toast(e.message,'err'); }
+      finally { draft.busy = false; }
+    },
+    slaText(t) {
+      if (!t.dueAt) return '未设时限';
+      if (t.status === 'done') return t.sla === 'late' ? '超时完成' : '按时完成';
+      const diff = Date.parse(t.dueAt) - this.serviceNow;
+      const n = Math.ceil(Math.abs(diff)/60000);
+      return (diff<0 ? '已超时 ' : '剩余 ') + (n >= 60 ? Math.floor(n/60) + ' 小时 ' : '') + (n%60) + ' 分';
+    },
+    async openPolicy() {
+      try {
+        const p = await this.req('/api/service/policy');
+        this.editingPolicy = {...p, words:p.words.join('、')};
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+    async savePolicy() {
+      const form = this.editingPolicy;
+      try {
+        const words = form.words.split(/[\n、，,]+/).map(s=>s.trim()).filter(Boolean);
+        await this.req('/api/service/policy',{method:'PUT', body:JSON.stringify({...form,words})});
+        this.editingPolicy = null;
+        await this.reloadAll();
+        this.toast('处理时限与质检规则已保存');
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+    async editDoc(id) {
+      try {
+        const doc = await this.req('/api/knowledge/doc/' + encodeURIComponent(id));
+        if (doc.reconstructed && !confirm('旧文档仅保留了索引片段，可能有重叠。请核对原文后保存。')) return;
+        this.aiDocForm = doc;
+        this.aiDocOpen = true;
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+    async rebuildIndex() {
+      if (!confirm('重新计算当前工作空间的知识向量？使用云端向量模型时会产生调用费用。')) return;
+      try {
+        const r = await this.req('/api/knowledge/reindex',{method:'POST'});
+        this.toast('已重建 ' + r.rebuilt + ' 个片段');
+        await this.loadAiDocs();
+      } catch(e) { this.toast(e.message,'err'); }
+    },
+
 
     /* ---------- 账号 / 导航 ---------- */
     logout() {
@@ -1167,8 +1239,11 @@ const APP = {
         window.__BOOT__ = b;
         this.conversations = JSON.parse(JSON.stringify(b.conversations || []));
         this.tickets = JSON.parse(JSON.stringify(b.tickets || []));
+        this.team = b.team || [];
         this.stores = b.stores || [];
-        this.dashboard = b.dashboard || EMPTY_DASH;
+        this.dashboard = b.dashboard || { ...EMPTY_DASH };
+        this.liveBoard = !b.dashboard;
+        if (this.route === 'dashboard') this.loadDashboard();
         this.knowledge = b.knowledge || [];
         this.quickReplies = b.quickReplies || [];
         this.ai = b.ai || this.ai;
@@ -1412,9 +1487,9 @@ const APP = {
         const j = await this.req('/api/conversations/' + encodeURIComponent(c.id) + '/status', {
           method: 'POST', body: JSON.stringify({ status: 'ai' }),
         });
-        c.status = 'ai';
+        c.status = 'ai'; c.assigneeId = '';
         if (j.aiReply) {
-          c.messages.push({ role: 'ai', text: j.aiReply.text, time: j.aiReply.time });
+          await this.pollFeed();
           c.lastMsg = j.aiReply.text; c.lastTime = j.aiReply.time;
           this.scrollChatBottom();
         }
@@ -1433,6 +1508,9 @@ const APP = {
     },
     /** 按场景生成一条可直接发送的话术（用真实订单数据，不消耗额度） */
     orderReply(kind, o) {
+      if (this.production || this.activeConv?.channel) {
+        return '您好，关于订单 ' + o.no + ' 的' + ({logistics:'物流',ship:'发货'}[kind] || '售后') + '情况，我会先核实平台记录，请稍候。';
+      }
       const p = o.product || '商品';
       const no = o.no || '';
       if (kind === 'logistics') {
@@ -1472,22 +1550,9 @@ const APP = {
       const c = this.activeConv;
       if (!c || !c.order) return this.toast('该会话没有关联订单', 'warn');
       const payload = Object.assign({}, c.order, this.ord.no === c.order.no ? { carrier: this.ord.carrier, tracking: this.ord.tracking } : {});
-      const time = this.now();
-      c.messages.push({ role: 'agent', kind: 'order', payload, text: '[订单卡片]', time });
-      c.lastMsg = '[订单卡片]';
-      c.lastTime = time;
-      c.status = 'human';
-      c.unread = 0;
-      this.scrollChatBottom();
       try {
-        await this.req('/api/conversations/' + encodeURIComponent(c.id) + '/messages', {
-          method: 'POST',
-          body: JSON.stringify({ role: 'agent', kind: 'order', payload }),
-        });
-        this.toast('订单卡已发给顾客', 'ok');
-      } catch (e) {
-        this.toast('发送失败：' + e.message, 'err');
-      }
+        await this.sendReply(c, {role:'agent',kind:'order',payload,text:'订单 ' + payload.no + ' · ' + (payload.product || '商品')});
+      } catch(e) { this.toast(e.message,'err'); }
     },
 
     adoptSuggestion() {
@@ -1552,12 +1617,22 @@ const APP = {
           body: JSON.stringify({ status }),
         });
         if (!r.ok) throw new Error((await r.json()).error || '更新失败');
+        Object.assign(t,await r.json());
         this.toast('工单状态已更新', 'ok');
         this.refreshPending();
       } catch (e) {
         t.status = prev;
+        t.timeline.pop();
         this.toast('更新失败：' + e.message, 'err');
       }
+    },
+    async loadDashboard() {
+      try {
+        const result = await this.req('/api/dashboard');
+        this.liveRows = result.stores || [];
+        this.liveCounts = result.live;
+        this.dashboard = {...EMPTY_DASH, ...result};
+      } catch (e) { this.toast(e.message,'err'); }
     },
     refreshPending() {
       fetch('/api/dashboard').then((r) => r.json()).then((d) => {
@@ -1651,7 +1726,7 @@ const APP = {
         if (!j.ok) throw new Error(j.error || '保存失败');
         Object.assign(this.ai, j);
         this.cfgKey = '';
-        this.toast(j.demo ? '已保存（未填 Key，仍为演示模式）' : '已保存，AI 已切换为真实模型', 'ok');
+        this.toast(j.demo ? '已保存，尚未配置模型密钥' : '已保存，AI 已切换为真实模型', 'ok');
         this.loadModels();
       } catch (e) {
         this.toast('保存失败：' + e.message, 'err');
@@ -1664,7 +1739,7 @@ const APP = {
       this.cfgTestOk = null;
       // 先保存再测
       try {
-        await fetch('/api/ai/config', {
+        await this.req('/api/ai/config', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             provider: this.cfgProvider, baseURL: this.cfgBaseURL, model: this.cfgModel,
@@ -1672,6 +1747,7 @@ const APP = {
           }),
         });
         await this.loadConfig();
+        if (!this.ai.configured) throw new Error('尚未配置有效的模型密钥');
         let out = '';
         await this.streamChat({
           messages: [
@@ -1681,6 +1757,7 @@ const APP = {
           mode: 'chat',
           onDelta: (d, full) => { out = full; },
         });
+        if (!out.trim()) throw new Error('模型未返回有效内容');
         this.cfgTestOk = true;
         this.cfgTestMsg = '连接成功：' + (out || '(已返回)').slice(0, 40);
       } catch (e) {
@@ -1692,10 +1769,9 @@ const APP = {
     },
     clearKey() {
       this.cfgKey = '';
-      fetch('/api/ai/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clearKey: true }),
-      }).then(() => { this.loadConfig(); this.toast('已清除 Key，切换为演示模式', 'warn'); });
+      this.req('/api/ai/config', { method:'POST', body:JSON.stringify({clearKey:true}) })
+        .then(() => { this.loadConfig(); this.toast('已清除模型密钥，真实咨询由人工接待','warn'); })
+        .catch(err=>this.toast(err.message,'err'));
     },
 
     /* ---------- 图表构造（纯 SVG） ---------- */
@@ -1726,6 +1802,7 @@ const APP = {
       }
       const outSeries = series.map((s) => {
         const pts = s.data.map((v, i) => ({ x: x(i), y: y(v), v }));
+        if (!pts.length) return {...s, pts, line:'', area:''};
         const line = pts.map((p, i) => (i ? 'L' : 'M') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
         const bottom = padT + ih;
         const area = line + ` L ${pts[pts.length - 1].x.toFixed(1)} ${bottom} L ${pts[0].x.toFixed(1)} ${bottom} Z`;
@@ -1778,7 +1855,7 @@ const APP = {
         this.overview = {
           stores: j.stores || [],
           kpis: j.kpis || [],
-          quota: j.quota || { total: 5000, used: 0, remain: 5000 },
+          quota: j.quota || { total: 0, used: 0, remain: null },
           pendingAlerts: j.pendingAlerts || 0,
           pendingQc: j.pendingQc || 0,
           pendingTickets: j.pendingTickets || 0,
@@ -2553,10 +2630,11 @@ const APP = {
 
     /* ---------- 子账号权限 ---------- */
     canSee(mod) {
+      if (mod === 'aichat') mod = 'knowledge';
       if (!this.user) return false;
       if (this.user.role === 'admin') return true;
       const p = this.user.permissions;
-      const mods = p && Array.isArray(p.modules) ? p.modules : PERM_MODULE_KEYS;
+      const mods = p && Array.isArray(p.modules) ? p.modules : [];
       return mods.indexOf(mod) >= 0;
     },
     permSummary(m) {
@@ -3564,8 +3642,9 @@ const APP = {
       const f = this.kbForm;
       if (!f.q.trim() || !f.a.trim()) return this.toast('问题与答案都要填写', 'warn');
       try {
-        const j = await this.req('/api/knowledge', { method: 'POST', body: JSON.stringify({ q: f.q, a: f.a, materialId: f.materialId || '' }) });
-        this.knowledge.unshift(j.item);
+        const j = await this.req('/api/knowledge' + (f.id ? '/' + encodeURIComponent(f.id) : ''), { method: f.id ? 'PUT' : 'POST', body: JSON.stringify({ q: f.q, a: f.a, materialId: f.materialId || '' }) });
+        if (f.id) this.knowledge = this.knowledge.map(k=>k.id === f.id ? j.item : k);
+        else this.knowledge.unshift(j.item);
         this.kbForm = { q: '', a: '', materialId: '' };
         this.kbOpen = false;
         this.toast('知识已保存，AI 回复会立即参考', 'ok');
@@ -3589,7 +3668,7 @@ const APP = {
       catch (e) { this.toast('会话加载失败：' + e.message, 'err'); }
     },
     async loadAiDocs() {
-      try { const j = await this.req('/api/knowledge/docs'); this.aiDocStats = j.stats || null; }
+      try { const j = await this.req('/api/knowledge/docs'); this.aiDocStats = j.stats || null; this.aiDocs = j.docs || []; }
       catch (e) { /* 静默 */ }
     },
     newAiSession() {
@@ -3627,7 +3706,8 @@ const APP = {
       }
       this.aiDocUploading = true;
       try {
-        const j = await this.req('/api/knowledge/upload', { method: 'POST', body: JSON.stringify(this.aiDocForm) });
+        const id = this.aiDocForm.id;
+        const j = await this.req(id ? '/api/knowledge/doc/' + encodeURIComponent(id) : '/api/knowledge/upload', { method: id ? 'PUT' : 'POST', body: JSON.stringify(this.aiDocForm) });
         this.toast('入库成功：' + j.doc.chunkCount + ' 个片段（' + j.doc.embeddingProvider + '）', 'ok');
         this.aiDocOpen = false;
         this.aiDocForm = { title: '', platform: '', sourceType: 'text', content: '' };
@@ -3639,8 +3719,8 @@ const APP = {
       const q = this.aiInput.trim();
       if (!q || this.aiStreaming) return;
       this.aiMessages.push({ role: 'user', content: q, html: this.escapeHtml(q) });
-      const aiMsg = { role: 'assistant', content: '', html: '', sources: [], toolCalls: [] };
-      this.aiMessages.push(aiMsg);
+      this.aiMessages.push({ role: 'assistant', content: '', html: '', sources: [], toolCalls: [] });
+      const aiMsg = this.aiMessages[this.aiMessages.length - 1];
       this.aiInput = '';
       this.aiStreaming = true;
       this.$nextTick(() => this.scrollAiBottom());
@@ -3678,6 +3758,8 @@ const APP = {
                 if (existing) { existing.status = o.status; existing.result = o.result; existing.needConfirm = o.needConfirm; }
                 else aiMsg.toolCalls.push({ name: o.name, status: o.status, result: o.result, needConfirm: o.needConfirm });
               } else if (o.type === 'error') {
+                aiMsg.content = aiMsg.content || (o.message || '生成失败');
+                aiMsg.html = this.escapeHtml(aiMsg.content);
                 this.toast(o.message || '生成失败', 'err');
               }
             }
@@ -3737,7 +3819,7 @@ const APP = {
     async savePwd() {
       if (!this.pwdOpen || this.pwdSaving) return;
       const f = this.pwdForm;
-      if (f.password.length < 6) return this.toast('密码至少 6 位', 'warn');
+      if (f.password.trim().length < 12 || f.password.length > 256) return this.toast('密码需为 12 至 256 位', 'warn');
       if (f.password !== f.confirm) return this.toast('两次输入不一致', 'warn');
       this.pwdSaving = true;
       try {
@@ -3754,7 +3836,7 @@ const APP = {
       if (m.mode === 'create') {
         if (f.name.trim().length < 2) return this.toast('姓名至少 2 个字', 'warn');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email)) return this.toast('邮箱格式不正确', 'warn');
-        if (f.password.length < 6) return this.toast('初始密码至少 6 位', 'warn');
+        if (f.password.trim().length < 12 || f.password.length > 256) return this.toast('初始密码需为 12 至 256 位', 'warn');
       }
       this.memberSaving = true;
       try {
@@ -3858,15 +3940,15 @@ const APP = {
     /* 权限路由：非管理员默认落在其可见的第一个模块（无 permissions 配置=可见全部基础模块） */
     if (this.user && this.user.role !== 'admin' && !this.canSee(this.route)) {
       const first = PERM_MODULE_KEYS.find((k) => this.canSee(k));
-      if (first) this.route = first;
+      this.route = first || 'pending';
     }
     this.loadConfig();
     this.loadModels();
     this.scrollChatBottom();
     /* 实时接收：每 3.5 秒增量拉取新会话 / 新消息 */
-    this.feedSince = new Date().toISOString();
-    this.feedTimer = setInterval(() => { this.pollFeed(); }, 3500);
-    this.loadOverview();
+    this.feedSince = window.__BOOT__?.feedSince || '';
+    this.feedTimer = setInterval(() => { this.serviceNow = Date.now(); if(this.canSee('inbox')) this.pollFeed(); }, 3500);
+    if (this.canSee('overview')) this.loadOverview();
     this.loadConnectors();
     this.loadPlatforms();
     if (this.user.role === 'admin') this.loadMembers();
@@ -3961,6 +4043,17 @@ const PERM_PLATFORM_META = [
       bootEl.textContent = '';
       bootEl.appendChild(div);
     }
+    return;
+  }
+  const current = window.__BOOT__.user;
+  if (current.role !== 'admin' && !current.permissions?.modules?.length) {
+    document.getElementById('app').remove();
+    bootEl.textContent = '账号尚未分配功能，请联系管理员。';
+    const exit = document.createElement('button');
+    exit.className = 'btn btn-ghost';
+    exit.textContent = '退出登录';
+    exit.onclick = async () => { await fetch('/api/auth/logout',{method:'POST'}); location.href='/login'; };
+    bootEl.appendChild(exit);
     return;
   }
   if (bootEl) bootEl.remove();
